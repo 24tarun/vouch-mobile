@@ -1,6 +1,6 @@
 import type { AiVoucherQuota } from '@/lib/types';
 
-export function formatAiVoucherQuotaResetDate(resetsAt: string): string {
+function formatAiVoucherQuotaResetDate(resetsAt: string): string {
   const resetDate = new Date(resetsAt);
   if (Number.isNaN(resetDate.getTime())) return 'the start of next month';
   return new Intl.DateTimeFormat(undefined, {

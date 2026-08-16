@@ -39,6 +39,7 @@ import {
 } from './types';
 import { makeStyles } from './styles';
 import { VoucherPillSelector, type VoucherPillOption } from './VoucherPillSelector';
+import { ReminderAlarmButton } from './ReminderAlarmButton';
 
 const HIDDEN_REMINDER_SOURCES = new Set(['DEFAULT_DEADLINE_DUE']);
 
@@ -98,6 +99,8 @@ interface TaskCreatorOverlayProps {
   failureCostSelection: { start: number; end: number } | undefined;
   setFailureCostSelection: Dispatch<SetStateAction<{ start: number; end: number } | undefined>>;
   draftReminders: DraftReminder[];
+  alarmControlsAvailable: boolean;
+  onToggleReminderAlarm: (reminder: DraftReminder) => void;
   onRemoveReminder: (reminder: DraftReminder) => void;
   showCustomReminderAndroidPicker: boolean;
   customReminderDate: Date;
@@ -181,6 +184,8 @@ export const TaskCreatorOverlay = memo(function TaskCreatorOverlay({
   failureCostSelection,
   setFailureCostSelection,
   draftReminders,
+  alarmControlsAvailable,
+  onToggleReminderAlarm,
   onRemoveReminder,
   showCustomReminderAndroidPicker,
   customReminderDate,
@@ -625,6 +630,13 @@ export const TaskCreatorOverlay = memo(function TaskCreatorOverlay({
                     <View style={styles.reminderBody}>
                       <Text style={styles.reminderAt}>{formatReminderDateTimeLabel(reminder.reminderAt)}</Text>
                     </View>
+                    {alarmControlsAvailable ? (
+                      <ReminderAlarmButton
+                        enabled={reminder.alarmEnabled}
+                        onPress={() => onToggleReminderAlarm(reminder)}
+                        disabled={isCreatingTask}
+                      />
+                    ) : null}
                     <TouchableOpacity
                       style={styles.reminderActionSlot}
                       onPress={() => onRemoveReminder(reminder)}

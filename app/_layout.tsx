@@ -392,7 +392,8 @@ function AuthGuard() {
           const onlyNotifiedAtChanged =
             newRow?.notified_at !== oldRow?.notified_at &&
             newRow?.reminder_at === oldRow?.reminder_at &&
-            newRow?.source === oldRow?.source;
+            newRow?.source === oldRow?.source &&
+            newRow?.alarm_enabled === oldRow?.alarm_enabled;
 
           if (!onlyNotifiedAtChanged) {
             reminderSyncLimiter.trigger();

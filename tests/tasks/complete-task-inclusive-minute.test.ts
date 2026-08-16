@@ -3,6 +3,7 @@ let mockDeadlineIso = '2026-05-05T12:00:00.000Z';
 let capturedRpcParams: Record<string, any> | null = null;
 let mockVoucherId = 'user-1';
 let mockRequiresProof = false;
+let mockHasUploadedProof = true;
 /** Attested camera-capture time, or null when the task has no camera proof. */
 let mockCameraProofTimestampIso: string | null = null;
 
@@ -76,7 +77,7 @@ const DEADLINE_INCLUSIVE_MINUTE_MS = 60_000;
 const MAX_CLIENT_LAG_MS = 2 * 60_000;
 
 /**
- * Mirrors public.complete_task_at_client_time.
+ * Mirrors public.complete_task_v2.
  *
  * The deadline decision now lives in the database, so this stands in for it:
  * server time is the authority, the client's action timestamp is honored only
@@ -84,10 +85,17 @@ const MAX_CLIENT_LAG_MS = 2 * 60_000;
  * completion on its own.
  */
 const mockRpc = jest.fn(async (fnName: string, params: Record<string, any>) => {
-  if (fnName !== 'complete_task_at_client_time') {
+  if (fnName !== 'complete_task_v2') {
     throw new Error(`Unexpected rpc: ${fnName}`);
   }
   capturedRpcParams = params;
+
+  if (mockHasIncompleteSubtask) {
+    return { data: { success: false, code: 'INCOMPLETE_SUBTASKS', message: 'All subtasks must be completed before marking this task complete.' }, error: null };
+  }
+  if (mockRequiresProof && !mockHasUploadedProof) {
+    return { data: { success: false, code: 'PROOF_REQUIRED', message: 'Please upload proof before marking this task complete.' }, error: null };
+  }
 
   const nowMs = Date.now();
   const clientMs = Date.parse(params.p_client_action_at);
@@ -102,7 +110,8 @@ const mockRpc = jest.fn(async (fnName: string, params: Record<string, any>) => {
     return {
       data: {
         success: false,
-        error: 'The task deadline has passed. Proof and completion can no longer be changed.',
+        code: 'DEADLINE_PASSED',
+        message: 'The task deadline has passed. Proof and completion can no longer be changed.',
       },
       error: null,
     };
@@ -111,11 +120,40 @@ const mockRpc = jest.fn(async (fnName: string, params: Record<string, any>) => {
   return {
     data: {
       success: true,
-      task_id: 'task-1',
-      marked_completed_at: new Date(effectiveMs).toISOString(),
+      task: {
+        id: 'task-1',
+        user_id: 'user-1',
+        voucher_id: mockVoucherId,
+        status: mockVoucherId === 'user-1'
+          ? 'ACCEPTED'
+          : mockVoucherId === '11111111-1111-1111-1111-111111111111'
+            ? 'AWAITING_AI'
+            : 'AWAITING_VOUCHER',
+        has_proof: mockRequiresProof,
+        marked_completed_at: new Date(effectiveMs).toISOString(),
+      },
+      fromStatus: 'ACTIVE',
+      toStatus: mockVoucherId === 'user-1'
+        ? 'ACCEPTED'
+        : mockVoucherId === '11111111-1111-1111-1111-111111111111'
+          ? 'AWAITING_AI'
+          : 'AWAITING_VOUCHER',
     },
     error: null,
   };
+});
+
+const mockCompleteAndQueueTaskCommand = jest.fn(async (
+  taskId: string,
+  clientActionAt: string,
+  actorUserClientInstanceId?: string | null,
+) => {
+  const { data } = await mockRpc('complete_task_v2', {
+    p_task_id: taskId,
+    p_client_action_at: clientActionAt,
+    p_actor_user_client_instance_id: actorUserClientInstanceId ?? null,
+  });
+  return data;
 });
 
 jest.mock('@/lib/supabase', () => ({
@@ -149,8 +187,9 @@ jest.mock('@/lib/notifications', () => ({
 }));
 
 jest.mock('@/lib/task-proof-upload', () => ({
-  purgeTaskProofForFinalState: jest.fn(async () => undefined),
-  queueAiEvalForTask: jest.fn(async () => ({ success: true })),
+  completeAndQueueTaskCommand: (...args: [string, string, string | null]) => mockCompleteAndQueueTaskCommand(...args),
+  submitAndQueueAiAppealCommand: jest.fn(),
+  purgeTaskProofForFinalState: jest.fn(async () => ({ success: true })),
   removeCurrentTaskProofAsset: jest.fn(async () => ({ success: true })),
   uploadTaskProofAsset: jest.fn(async () => ({ success: true })),
 }));
@@ -160,10 +199,8 @@ jest.mock('@/lib/google-calendar-mobile-sync', () => ({
 }));
 
 import { completeTask } from '@/lib/tasks/task-actions';
-import { queueAiEvalForTask } from '@/lib/task-proof-upload';
 import { cancelLocalReminderNotificationsForTaskAsync } from '@/lib/notifications';
 
-const mockQueueAiEvalForTask = queueAiEvalForTask as jest.Mock;
 const mockCancelLocalReminderNotificationsForTaskAsync = cancelLocalReminderNotificationsForTaskAsync as jest.Mock;
 
 const DEADLINE_PASSED_ERROR = 'The task deadline has passed. Proof and completion can no longer be changed.';
@@ -175,9 +212,10 @@ describe('completeTask inclusive deadline minute', () => {
     mockDeadlineIso = '2026-05-05T12:00:00.000Z';
     mockVoucherId = 'user-1';
     mockRequiresProof = false;
+    mockHasUploadedProof = true;
     mockHasIncompleteSubtask = false;
     mockCameraProofTimestampIso = null;
-    mockQueueAiEvalForTask.mockResolvedValue({ success: true });
+    mockCompleteAndQueueTaskCommand.mockClear();
     jest.useFakeTimers();
   });
 
@@ -203,9 +241,10 @@ describe('completeTask inclusive deadline minute', () => {
     expect(result).toEqual({
       success: false,
       userId: 'user-1',
+      errorCode: 'INCOMPLETE_SUBTASKS',
       error: 'All subtasks must be completed before marking this task complete.',
     });
-    expect(mockRpc).not.toHaveBeenCalled();
+    expect(mockRpc).toHaveBeenCalledWith('complete_task_v2', expect.any(Object));
   });
 
   it('blocks completion after the inclusive deadline minute window', async () => {
@@ -266,42 +305,35 @@ describe('completeTask inclusive deadline minute', () => {
   it('still requires an uploaded proof before completing a proof-backed task', async () => {
     jest.setSystemTime(new Date('2026-05-05T12:00:30.000Z'));
     mockRequiresProof = true;
-    mockProofReadBuilder.limit.mockResolvedValueOnce({ data: [], error: null });
+    mockHasUploadedProof = false;
 
     const result = await completeTask('task-1');
 
     expect(result.success).toBe(false);
     expect(result.errorCode).toBe('PROOF_REQUIRED');
     expect(result.error).toBe('Please upload proof before marking this task complete.');
-    expect(mockRpc).not.toHaveBeenCalled();
+    expect(mockRpc).toHaveBeenCalled();
   });
 
-  it('gives a human voucher until the end of the second calendar day', async () => {
+  it('lets the authoritative command derive the human voucher destination', async () => {
     jest.setSystemTime(new Date('2026-05-05T12:00:00.000Z'));
     mockVoucherId = 'voucher-2';
 
     const result = await completeTask('task-1');
 
     expect(result.success).toBe(true);
-    const storedDeadline = new Date(String(capturedRpcParams?.p_voucher_response_deadline));
-    expect([
-      storedDeadline.getFullYear(),
-      storedDeadline.getMonth(),
-      storedDeadline.getDate(),
-      storedDeadline.getHours(),
-      storedDeadline.getMinutes(),
-      storedDeadline.getSeconds(),
-      storedDeadline.getMilliseconds(),
-    ]).toEqual([2026, 4, 7, 23, 59, 59, 999]);
+    expect(result.toStatus).toBe('AWAITING_VOUCHER');
+    expect(capturedRpcParams).not.toHaveProperty('p_next_status');
+    expect(capturedRpcParams).not.toHaveProperty('p_voucher_response_deadline');
   });
 
   it('returns the backend quota message when AI review cannot be queued', async () => {
     jest.setSystemTime(new Date('2026-05-05T12:00:30.000Z'));
     mockVoucherId = '11111111-1111-1111-1111-111111111111';
-    mockQueueAiEvalForTask.mockResolvedValue({
+    mockCompleteAndQueueTaskCommand.mockResolvedValueOnce({
       success: false,
-      code: 'AI_QUOTA_EXHAUSTED',
-      error: 'Free accounts include 5 AI-reviewed tasks per calendar month.',
+      code: 'QUOTA_EXHAUSTED',
+      message: 'Free accounts include 5 AI-reviewed tasks per calendar month.',
     });
 
     const result = await completeTask('task-1');
@@ -309,6 +341,7 @@ describe('completeTask inclusive deadline minute', () => {
     expect(result).toEqual({
       success: false,
       userId: 'user-1',
+      errorCode: 'QUOTA_EXHAUSTED',
       error: 'Free accounts include 5 AI-reviewed tasks per calendar month.',
     });
   });

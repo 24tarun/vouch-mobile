@@ -63,6 +63,7 @@ async function doResolve(userId: string): Promise<string | null> {
         .update({
           last_seen_at: nowIso,
           app_version: appVersion,
+          device_label: Constants.deviceName?.trim() || (platform === 'ios' ? 'iOS device' : 'Android device'),
           metadata,
         } as any)
         .eq('id', existing.id)
@@ -76,7 +77,7 @@ async function doResolve(userId: string): Promise<string | null> {
         user_id: userId,
         platform,
         client_name: CLIENT_NAME,
-        device_label: null,
+        device_label: Constants.deviceName?.trim() || (platform === 'ios' ? 'iOS device' : 'Android device'),
         app_version: appVersion,
         metadata,
         last_seen_at: nowIso,

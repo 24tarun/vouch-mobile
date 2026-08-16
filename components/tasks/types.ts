@@ -6,6 +6,7 @@ export interface DraftReminder {
   id: string;
   reminderAt: Date;
   source: DraftReminderSource;
+  alarmEnabled: boolean;
 }
 
 export interface DraftSubtask {

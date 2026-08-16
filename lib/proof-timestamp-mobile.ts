@@ -591,13 +591,3 @@ export function deriveProofTimestampMetadata(params: {
     'ATTACHED',
   )!;
 }
-
-export function deriveProofTimestampText(params: {
-  asset: ProofCaptureAsset;
-  mimeType: string;
-  fileBuffer?: ArrayBuffer | null;
-  fileModificationTimeMs?: number | null;
-  fileCreationTimeMs?: number | null;
-}): string {
-  return deriveProofTimestampMetadata(params).overlayTimestampText;
-}

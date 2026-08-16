@@ -15,7 +15,6 @@ import type { PomoSession } from '@/lib/types';
 export interface PomodoroTimerProps {
   session: PomoSession;
   taskTitle: string;
-  serverClockOffsetMs: number;
   onMinimize: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -97,7 +96,6 @@ function SevenSegmentColon({ large }: { large: boolean }) {
 export function PomodoroTimer({
   session,
   taskTitle,
-  serverClockOffsetMs,
   onMinimize,
   onPause,
   onResume,
@@ -117,7 +115,7 @@ export function PomodoroTimer({
 
   useEffect(() => {
     const calculate = () => {
-      const timing = getSessionTiming(session, Date.now() + serverClockOffsetMs);
+      const timing = getSessionTiming(session, Date.now());
       setTimeLeft(timing.remaining);
       setProgress(timing.progress);
     };
@@ -125,7 +123,7 @@ export function PomodoroTimer({
     calculate();
     const interval = setInterval(calculate, 1000);
     return () => clearInterval(interval);
-  }, [session, serverClockOffsetMs]);
+  }, [session]);
 
   useEffect(() => {
     autoStopTriggeredRef.current = false;

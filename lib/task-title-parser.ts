@@ -584,22 +584,6 @@ export interface GoogleEventColorOption {
   swatchHex: string;
 }
 
-export interface EventColorMatch {
-  start: number;
-  end: number;
-  token: string;
-  colorId: GoogleEventColorId;
-  aliasToken: string;
-  nativeToken: string;
-}
-
-export interface ResolvedEventColorSelection {
-  colorId: GoogleEventColorId | null;
-  aliasToken: string | null;
-  nativeToken: string | null;
-  matches: EventColorMatch[];
-}
-
 export const GOOGLE_EVENT_COLOR_OPTIONS: GoogleEventColorOption[] = [
   { aliasToken: '-lavender', nativeToken: '-lavender', colorId: '1', swatchHex: '#7986CB' },
   { aliasToken: '-lgreen', nativeToken: '-sage', colorId: '2', swatchHex: '#33B679' },
@@ -646,71 +630,10 @@ export function isGoogleEventColorId(value: unknown): value is GoogleEventColorI
   return typeof value === 'string' && GOOGLE_EVENT_COLOR_ID_SET.has(value as GoogleEventColorId);
 }
 
-function buildColorOccurrence(match: RegExpExecArray): { start: number; end: number; token: string } {
-  const leading = match[1] || '';
-  const token = match[2] || '';
-  const start = (match.index ?? 0) + leading.length;
-  return { start, end: start + token.length, token };
-}
-
-function extractColorHelperTokens(rawTitle: string): { start: number; end: number; token: string }[] {
-  return Array.from(rawTitle.matchAll(new RegExp(COLOR_HELPER_TOKEN_REGEX.source, 'gi'))).map(buildColorOccurrence);
-}
-
-function extractEventColorMatches(rawTitle: string): EventColorMatch[] {
-  const matches = Array.from(rawTitle.matchAll(new RegExp(COLOR_VALUE_TOKEN_REGEX.source, 'gi')));
-  const parsed: EventColorMatch[] = [];
-
-  for (const match of matches) {
-    const occurrence = buildColorOccurrence(match);
-    const option = COLOR_VALUE_LOOKUP.get(occurrence.token.toLowerCase());
-    if (!option) continue;
-
-    parsed.push({
-      ...occurrence,
-      colorId: option.colorId,
-      aliasToken: option.aliasToken,
-      nativeToken: option.nativeToken,
-    });
-  }
-
-  return parsed;
-}
-
-export function resolveEventColorFromTitle(rawTitle: string): ResolvedEventColorSelection {
-  const matches = extractEventColorMatches(rawTitle);
-  const latest = matches[matches.length - 1];
-  return {
-    colorId: latest?.colorId ?? null,
-    aliasToken: latest?.aliasToken ?? null,
-    nativeToken: latest?.nativeToken ?? null,
-    matches,
-  };
-}
-
 function stripEventColorTokens(rawTitle: string): string {
   const withoutHelpers = rawTitle.replace(new RegExp(COLOR_HELPER_TOKEN_REGEX.source, 'gi'), '$1');
   const withoutColors = withoutHelpers.replace(new RegExp(COLOR_VALUE_TOKEN_REGEX.source, 'gi'), '$1');
   return normalizeWhitespace(withoutColors);
-}
-
-export function validateEventColorUsage(rawTitle: string, hasEvent: boolean): { error?: string } {
-  const helperCount = extractColorHelperTokens(rawTitle).length;
-  const matchCount = extractEventColorMatches(rawTitle).length;
-
-  if (!hasEvent && (helperCount > 0 || matchCount > 0)) {
-    return {
-      error: 'Color tags are supported only for -event tasks. Use -event with -pink, -blue, etc.',
-    };
-  }
-
-  if (hasEvent && helperCount > 0) {
-    return {
-      error: 'Choose a color token for -color (for example: -pink).',
-    };
-  }
-
-  return {};
 }
 
 function stripMetadata(text: string): string {

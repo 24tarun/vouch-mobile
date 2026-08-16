@@ -2,7 +2,7 @@ import { type EventSubscription, requireOptionalNativeModule } from 'expo-module
 
 export type AlarmKitAuthorizationStatus = 'authorized' | 'denied' | 'not_determined' | 'unavailable';
 
-export type ScheduleTenMinuteAlarmInput = {
+export type ScheduleReminderAlarmInput = {
   reminderId: string;
   taskId?: string | null;
   taskTitle: string;
@@ -12,7 +12,7 @@ export type ScheduleTenMinuteAlarmInput = {
   isDemo?: boolean;
 };
 
-export type ScheduleTenMinuteAlarmResult = {
+export type ScheduleReminderAlarmResult = {
   nativeAlarmId: string;
 };
 
@@ -27,7 +27,7 @@ type NativeAlarmKitModule = {
   isAlarmKitAvailableAsync(): Promise<boolean>;
   getAlarmAuthorizationStatusAsync(): Promise<AlarmKitAuthorizationStatus>;
   requestAlarmAuthorizationAsync(): Promise<AlarmKitAuthorizationStatus>;
-  scheduleTenMinuteAlarmAsync(input: ScheduleTenMinuteAlarmInput): Promise<ScheduleTenMinuteAlarmResult>;
+  scheduleTenMinuteAlarmAsync(input: ScheduleReminderAlarmInput): Promise<ScheduleReminderAlarmResult>;
   cancelTenMinuteAlarmAsync(input: { nativeAlarmId: string }): Promise<void>;
   consumePendingOpenTaskActionsAsync(): Promise<OpenTaskAlarmAction[]>;
   addListener(eventName: 'onOpenTask', listener: (payload: OpenTaskAlarmAction) => void): EventSubscription;
@@ -48,18 +48,35 @@ export async function requestAlarmAuthorizationAsync(): Promise<AlarmKitAuthoriz
   return NativeAlarmKit?.requestAlarmAuthorizationAsync?.() ?? 'unavailable';
 }
 
-export async function scheduleTenMinuteAlarmAsync(
-  input: ScheduleTenMinuteAlarmInput,
-): Promise<ScheduleTenMinuteAlarmResult> {
+export async function scheduleReminderAlarmAsync(
+  input: ScheduleReminderAlarmInput,
+): Promise<ScheduleReminderAlarmResult> {
   if (!NativeAlarmKit?.scheduleTenMinuteAlarmAsync) {
     throw new Error('AlarmKit is unavailable on this platform.');
   }
   return NativeAlarmKit.scheduleTenMinuteAlarmAsync(input);
 }
 
-export async function cancelTenMinuteAlarmAsync(input: { nativeAlarmId: string }): Promise<void> {
+export async function cancelReminderAlarmAsync(input: { nativeAlarmId: string }): Promise<void> {
   if (!NativeAlarmKit?.cancelTenMinuteAlarmAsync) return;
   await NativeAlarmKit.cancelTenMinuteAlarmAsync(input);
+}
+
+/** @deprecated Use ScheduleReminderAlarmInput. */
+export type ScheduleTenMinuteAlarmInput = ScheduleReminderAlarmInput;
+/** @deprecated Use ScheduleReminderAlarmResult. */
+export type ScheduleTenMinuteAlarmResult = ScheduleReminderAlarmResult;
+
+/** @deprecated Use scheduleReminderAlarmAsync. */
+export async function scheduleTenMinuteAlarmAsync(
+  input: ScheduleTenMinuteAlarmInput,
+): Promise<ScheduleTenMinuteAlarmResult> {
+  return scheduleReminderAlarmAsync(input);
+}
+
+/** @deprecated Use cancelReminderAlarmAsync. */
+export async function cancelTenMinuteAlarmAsync(input: { nativeAlarmId: string }): Promise<void> {
+  await cancelReminderAlarmAsync(input);
 }
 
 export async function consumePendingOpenTaskActionsAsync(): Promise<OpenTaskAlarmAction[]> {

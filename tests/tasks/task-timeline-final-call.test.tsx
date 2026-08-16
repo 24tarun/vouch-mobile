@@ -53,6 +53,7 @@ const finalCallReminder: TaskReminder = {
   user_id: task.user_id,
   reminder_at: task.deadline,
   source: 'DEFAULT_DEADLINE_DUE',
+  alarm_enabled: false,
   notified_at: task.deadline,
   created_at: '2026-06-24T09:00:00.000Z',
   updated_at: task.deadline,

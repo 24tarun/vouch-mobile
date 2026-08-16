@@ -269,9 +269,9 @@ private final class AlarmKitManager {
     if isDemo {
       alarmTitle = "Vouch alarm demo"
     } else if isAggregate {
-      alarmTitle = "\(taskCount) tasks are due now"
+      alarmTitle = "\(taskCount) task reminders"
     } else {
-      alarmTitle = "Due now · \(input.taskTitle)"
+      alarmTitle = "Reminder · \(input.taskTitle)"
     }
     let presentation = AlarmPresentation(
       alert: AlarmPresentation.Alert(

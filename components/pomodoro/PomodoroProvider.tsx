@@ -5,10 +5,13 @@ import { supabase } from '@/lib/supabase';
 import type { PomoSession } from '@/lib/types';
 import { createRealtimeRateLimiter } from '@/lib/query/realtimeRateLimiter';
 import { MAX_POMO_DURATION_MINUTES } from '@/lib/constants/timings';
+import { resolveUserClientInstanceId } from '@/lib/user-client-instance';
+import { describePomoConflict, type PomoConflictSummary } from '@/lib/pomodoro-owner';
+import { armOwnedPomoExitRequest, disarmOwnedPomoExitRequest } from '@/lib/pomo-native-lifecycle';
 import { PomodoroTimer } from './PomodoroTimer';
 
 type PomoEndSource = 'manual_stop' | 'timer_completed' | 'system';
-type PomoSessionWithTask = PomoSession & { task?: { id?: string; title?: string | null } | null };
+type PomoSessionWithTask = PomoSession & PomoConflictSummary;
 type PomodoroContextType = {
   session: PomoSession | null;
   taskTitle: string | null;
@@ -22,6 +25,23 @@ type PomodoroContextType = {
 };
 
 const PomodoroContext = createContext<PomodoroContextType | undefined>(undefined);
+
+async function heartbeatOwnedSession(sessionId: string): Promise<void> {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return;
+
+  const ownerUserClientInstanceId = await resolveUserClientInstanceId(user.id);
+  if (!ownerUserClientInstanceId) return;
+
+  await (supabase.from('pomo_sessions') as any)
+    .update({ owner_heartbeat_at: new Date().toISOString(), close_requested_at: null })
+    .eq('id', sessionId)
+    .eq('user_id', user.id)
+    .eq('owner_user_client_instance_id', ownerUserClientInstanceId)
+    .in('status', ['ACTIVE', 'PAUSED']);
+}
 
 function normalizePomoMinutes(durationMinutes: number) {
   return Number.isFinite(durationMinutes) ? Math.trunc(durationMinutes) : NaN;
@@ -44,11 +64,12 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
   const [taskTitle, setTaskTitle] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [minimized, setMinimized] = useState(false);
-  const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
+  const [blockingSession, setBlockingSession] = useState<PomoSessionWithTask | null>(null);
   const pomoChannelRef = useRef<RealtimeChannel | null>(null);
   const pomoRefreshLimiterRef = useRef<ReturnType<typeof createRealtimeRateLimiter> | null>(null);
   const locallyStartedSessionIdRef = useRef<string | null>(null);
   const lastSeenSessionIdRef = useRef<string | null>(null);
+  const lastShownBlockingSessionIdRef = useRef<string | null>(null);
 
   const clearPomoChannel = useCallback(() => {
     const channel = pomoChannelRef.current;
@@ -60,33 +81,33 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshSession = useCallback(async () => {
-    const requestStartedAtMs = Date.now();
     try {
       const {
         data: { session: authSession },
       } = await supabase.auth.getSession();
 
-      const serverNow = new Date().toISOString();
       if (!authSession?.user?.id) {
         setSession(null);
+        setBlockingSession(null);
         setTaskTitle(null);
-        setServerClockOffsetMs(0);
         return;
       }
 
-      const responseReceivedAtMs = Date.now();
-      const serverNowMs = new Date(serverNow).getTime();
-      if (!Number.isNaN(serverNowMs)) {
-        const roundTripMs = responseReceivedAtMs - requestStartedAtMs;
-        const midpointClientMs = requestStartedAtMs + Math.floor(roundTripMs / 2);
-        setServerClockOffsetMs(serverNowMs - midpointClientMs);
+      const ownerUserClientInstanceId = await resolveUserClientInstanceId(authSession.user.id);
+      if (!ownerUserClientInstanceId) {
+        setSession(null);
+        setBlockingSession(null);
+        return;
       }
 
       const { data } = await (supabase
         .from('pomo_sessions') as any)
         .select(`
           *,
-          task:tasks(id, title)
+          task:tasks(id, title),
+          owner:user_client_instances!pomo_sessions_owner_user_client_instance_id_fkey(
+            id, platform, client_name, device_label
+          )
         `)
         .eq('user_id', authSession.user.id)
         .in('status', ['ACTIVE', 'PAUSED'])
@@ -94,7 +115,20 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         .limit(1)
         .maybeSingle();
 
-      const sessionData = (data as PomoSessionWithTask | null) ?? null;
+      const activeSession = (data as PomoSessionWithTask | null) ?? null;
+      const sessionData = activeSession?.owner_user_client_instance_id === ownerUserClientInstanceId
+        ? activeSession
+        : null;
+      const nextBlockingSession = activeSession && !sessionData ? activeSession : null;
+      setBlockingSession(nextBlockingSession);
+      if (nextBlockingSession) {
+        if (lastShownBlockingSessionIdRef.current !== nextBlockingSession.id) {
+          Alert.alert('Pomodoro already underway', describePomoConflict(nextBlockingSession));
+          lastShownBlockingSessionIdRef.current = nextBlockingSession.id;
+        }
+      } else {
+        lastShownBlockingSessionIdRef.current = null;
+      }
       const nextSessionId = sessionData?.id ?? null;
       const previousSessionId = lastSeenSessionIdRef.current;
 
@@ -174,22 +208,17 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       } else {
         clearPomoChannel();
         setSession(null);
+        setBlockingSession(null);
         setTaskTitle(null);
         locallyStartedSessionIdRef.current = null;
         lastSeenSessionIdRef.current = null;
-      }
-    });
-
-    const appStateSubscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        void refreshSession();
+        lastShownBlockingSessionIdRef.current = null;
       }
     });
 
     return () => {
       mounted = false;
       authListener.subscription.unsubscribe();
-      appStateSubscription.remove();
       clearPomoChannel();
     };
   }, [clearPomoChannel, refreshSession]);
@@ -201,6 +230,41 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     }, 15000);
     return () => clearInterval(interval);
   }, [refreshSession, session]);
+
+  const activeSessionId = session?.id ?? null;
+
+  useEffect(() => {
+    if (activeSessionId) {
+      void armOwnedPomoExitRequest(activeSessionId);
+    } else if (!isLoading) {
+      void disarmOwnedPomoExitRequest();
+    }
+  }, [activeSessionId, isLoading]);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+
+    let currentAppState = AppState.currentState;
+    const heartbeat = () => {
+      if (currentAppState !== 'active') return;
+      void heartbeatOwnedSession(activeSessionId);
+    };
+    heartbeat();
+    const heartbeatInterval = setInterval(heartbeat, 10_000);
+    const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+      currentAppState = nextState;
+      if (nextState === 'active') {
+        heartbeat();
+        void armOwnedPomoExitRequest(activeSessionId);
+        void refreshSession();
+      }
+    });
+
+    return () => {
+      clearInterval(heartbeatInterval);
+      appStateSubscription.remove();
+    };
+  }, [activeSessionId, refreshSession]);
 
   const startSession = useCallback(async (taskId: string, durationMinutes: number) => {
     const normalizedDuration = normalizePomoMinutes(durationMinutes);
@@ -218,6 +282,11 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    if (blockingSession) {
+      Alert.alert('Pomodoro already underway', describePomoConflict(blockingSession));
+      return;
+    }
+
     setIsLoading(true);
     try {
       const {
@@ -226,6 +295,12 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
 
       if (!user) {
         Alert.alert('Not signed in', 'You need to sign in before starting a pomodoro.');
+        return;
+      }
+
+      const ownerUserClientInstanceId = await resolveUserClientInstanceId(user.id);
+      if (!ownerUserClientInstanceId) {
+        Alert.alert('Could not identify this device', 'Restart Vouch and try again.');
         return;
       }
 
@@ -243,13 +318,19 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
 
       const { data: existing } = await (supabase
         .from('pomo_sessions') as any)
-        .select('id')
+        .select(`
+          *,
+          task:tasks(id, title),
+          owner:user_client_instances!pomo_sessions_owner_user_client_instance_id_fkey(
+            id, platform, client_name, device_label
+          )
+        `)
         .eq('user_id', user.id)
         .in('status', ['ACTIVE', 'PAUSED'])
         .maybeSingle();
 
       if (existing) {
-        Alert.alert('Pomodoro already running for a different task', 'Please end the other Pomodoro to start a new one.');
+        Alert.alert('Pomodoro already underway', describePomoConflict(existing as PomoConflictSummary));
         await refreshSession();
         return;
       }
@@ -265,6 +346,9 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
           status: 'ACTIVE',
           started_at: nowIso,
           elapsed_seconds: 0,
+          owner_heartbeat_at: nowIso,
+          close_requested_at: null,
+          owner_user_client_instance_id: ownerUserClientInstanceId,
         })
         .select('id')
         .single();
@@ -280,7 +364,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [refreshSession, session]);
+  }, [blockingSession, refreshSession, session]);
 
   const pauseSession = useCallback(async () => {
     if (!session) return;
@@ -289,12 +373,15 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return;
+    const ownerUserClientInstanceId = await resolveUserClientInstanceId(user.id);
+    if (!ownerUserClientInstanceId) return;
 
     const { data: currentSession, error: sessionError } = await (supabase
       .from('pomo_sessions') as any)
       .select('*')
       .eq('id', session.id)
       .eq('user_id', user.id)
+      .eq('owner_user_client_instance_id', ownerUserClientInstanceId)
       .single();
 
     if (sessionError || !currentSession) {
@@ -317,9 +404,13 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         status: 'PAUSED',
         elapsed_seconds: nextElapsed,
         paused_at: now.toISOString(),
+        owner_heartbeat_at: now.toISOString(),
+        close_requested_at: null,
       })
       .eq('id', session.id)
-      .eq('user_id', user.id);
+      .eq('user_id', user.id)
+      .eq('owner_user_client_instance_id', ownerUserClientInstanceId)
+      .eq('status', 'ACTIVE');
 
     if (error) {
       Alert.alert('Could not pause pomodoro', error.message);
@@ -336,6 +427,8 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return;
+    const ownerUserClientInstanceId = await resolveUserClientInstanceId(user.id);
+    if (!ownerUserClientInstanceId) return;
 
     const { error } = await (supabase
       .from('pomo_sessions') as any)
@@ -343,9 +436,12 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         status: 'ACTIVE',
         started_at: new Date().toISOString(),
         paused_at: null,
+        owner_heartbeat_at: new Date().toISOString(),
+        close_requested_at: null,
       })
       .eq('id', session.id)
       .eq('user_id', user.id)
+      .eq('owner_user_client_instance_id', ownerUserClientInstanceId)
       .eq('status', 'PAUSED');
 
     if (error) {
@@ -363,12 +459,15 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return;
+    const ownerUserClientInstanceId = await resolveUserClientInstanceId(user.id);
+    if (!ownerUserClientInstanceId) return;
 
     const { data: currentSession, error: sessionError } = await (supabase
       .from('pomo_sessions') as any)
       .select('*')
       .eq('id', session.id)
       .eq('user_id', user.id)
+      .eq('owner_user_client_instance_id', ownerUserClientInstanceId)
       .single();
 
     if (sessionError || !currentSession) {
@@ -387,6 +486,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       const startTime = new Date(currentSession.started_at);
       finalElapsed += Math.max(0, Math.floor((now.getTime() - startTime.getTime()) / 1000));
     }
+    finalElapsed = Math.min(Number(currentSession.duration_minutes) * 60, finalElapsed);
 
     const completedAt = new Date().toISOString();
     const { error } = await (supabase
@@ -395,9 +495,11 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         status: 'COMPLETED',
         elapsed_seconds: finalElapsed,
         completed_at: completedAt,
+        close_requested_at: null,
       })
       .eq('id', session.id)
-      .eq('user_id', user.id);
+      .eq('user_id', user.id)
+      .eq('owner_user_client_instance_id', ownerUserClientInstanceId);
 
     if (error) {
       Alert.alert('Could not stop pomodoro', error.message);
@@ -417,6 +519,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
           task_id: currentSession.task_id,
           event_type: 'POMO_COMPLETED',
           actor_id: user.id,
+          actor_user_client_instance_id: ownerUserClientInstanceId,
           from_status: task.status,
           to_status: task.status,
           metadata: {
@@ -455,7 +558,6 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         <PomodoroTimer
           session={session}
           taskTitle={taskTitle || 'Focus'}
-          serverClockOffsetMs={serverClockOffsetMs}
           onMinimize={() => setMinimized(true)}
           onPause={() => { void pauseSession(); }}
           onResume={() => { void resumeSession(); }}

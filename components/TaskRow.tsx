@@ -21,6 +21,8 @@ export interface SubtaskRowData {
 
 export interface TaskRowData {
   id: string;
+  user_id?: string;
+  voucher_id?: string;
   title: string;
   deadline: string;
   status?: string;

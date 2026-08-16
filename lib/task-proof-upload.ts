@@ -6,6 +6,7 @@ import { prepareTaskProofMedia, type PreparedTaskProofMedia } from '@/lib/proof-
 import { maxTaskProofBytes, taskProofSizeLabel } from '@/lib/proof-media-limits';
 import type { AiVoucherQuota } from '@/lib/types';
 import { formatAiVoucherQuotaExhaustedMessage } from '@/lib/ai-voucher-quota';
+import type { TaskCommandErrorCode, TaskCommandResult } from '@/lib/tasks/task-transition-cache';
 
 const MAX_TASK_PROOF_VIDEO_DURATION_MS = 15_000;
 
@@ -99,6 +100,26 @@ export type RectificationNotificationKind =
   | 'APPROVED'
   | 'DECLINED'
   | 'DIRECT_APPROVED';
+
+function taskCommandFailureFromPayload(payload: Record<string, unknown> | null, fallback: string): TaskCommandResult {
+  const rawCode = String(payload?.code ?? 'QUEUE_FAILED');
+  const code: TaskCommandErrorCode = rawCode === 'AI_QUOTA_EXHAUSTED'
+    ? 'QUOTA_EXHAUSTED'
+    : ([
+        'UNAUTHENTICATED', 'FORBIDDEN', 'STALE_STATUS', 'DEADLINE_PASSED',
+        'PROOF_REQUIRED', 'INCOMPLETE_SUBTASKS', 'POSTPONE_USED',
+        'INVALID_DEADLINE', 'QUOTA_EXHAUSTED', 'QUEUE_FAILED',
+      ] as string[]).includes(rawCode)
+      ? rawCode as TaskCommandErrorCode
+      : 'QUEUE_FAILED';
+  return {
+    success: false,
+    code,
+    message: rawCode === 'AI_QUOTA_EXHAUSTED' && payload?.quota
+      ? formatAiVoucherQuotaExhaustedMessage(payload.quota as AiVoucherQuota)
+      : String(payload?.message ?? payload?.error ?? fallback),
+  };
+}
 
 async function invokeTaskProofFunction<TResponse>(body: Record<string, unknown>) {
   const { data: sessionData } = await supabase.auth.getSession();
@@ -360,27 +381,6 @@ async function markProofUploadFailed(taskId: string, proofMeta: { bucket: string
   });
 }
 
-export async function removeTaskProofAsset(
-  taskId: string,
-  proofMeta: { bucket: string; objectPath: string },
-): Promise<TaskProofRemoveResult> {
-  const { data, error } = await invokeTaskProofFunction<TaskProofSimpleResponse>({
-    action: 'fail',
-    taskId,
-    proofMeta,
-  });
-
-  if (error) {
-    return { success: false, error: await invokeErrorMessage(error) };
-  }
-
-  if (!data?.success) {
-    return { success: false, error: data?.error || 'Could not remove proof.' };
-  }
-
-  return { success: true };
-}
-
 export async function purgeTaskProofForFinalState(taskId: string): Promise<TaskProofPurgeResult> {
   const { data, error } = await invokeTaskProofFunction<TaskProofSimpleResponse>({
     action: 'purge-final',
@@ -427,6 +427,50 @@ export async function queueAiEvalForTask(taskId: string): Promise<QueueAiEvalRes
   }
 
   return { success: true };
+}
+
+export async function completeAndQueueTaskCommand(
+  taskId: string,
+  clientActionAt: string,
+  actorUserClientInstanceId?: string | null,
+): Promise<TaskCommandResult> {
+  const { data, error } = await invokeTaskProofFunction<TaskCommandResult>({
+    action: 'complete-task-command',
+    taskId,
+    clientActionAt,
+    actorUserClientInstanceId: actorUserClientInstanceId ?? null,
+  });
+  if (error) {
+    const payload = invokeErrorPayload(error);
+    return taskCommandFailureFromPayload(
+      payload as unknown as Record<string, unknown> | null,
+      await invokeErrorMessage(error),
+    );
+  }
+  return data?.success
+    ? data
+    : taskCommandFailureFromPayload(data as unknown as Record<string, unknown> | null, 'Could not complete task.');
+}
+
+export async function submitAndQueueAiAppealCommand(
+  taskId: string,
+  actorUserClientInstanceId?: string | null,
+): Promise<TaskCommandResult> {
+  const { data, error } = await invokeTaskProofFunction<TaskCommandResult>({
+    action: 'submit-ai-appeal-command',
+    taskId,
+    actorUserClientInstanceId: actorUserClientInstanceId ?? null,
+  });
+  if (error) {
+    const payload = invokeErrorPayload(error);
+    return taskCommandFailureFromPayload(
+      payload as unknown as Record<string, unknown> | null,
+      await invokeErrorMessage(error),
+    );
+  }
+  return data?.success
+    ? data
+    : taskCommandFailureFromPayload(data as unknown as Record<string, unknown> | null, 'Could not submit AI appeal.');
 }
 
 export async function queueAiRectificationEval(

@@ -37,14 +37,6 @@ export const TASK_COMPLETED_LIKE_STATUSES = new Set<TaskStatus>([
   'DELETED',
 ]);
 
-export const TASK_AWAITING_STATUSES = new Set<TaskStatus>([
-  'AWAITING_VOUCHER',
-  'AWAITING_AI',
-  'AWAITING_USER',
-  'ESCALATED',
-  'AWAITING_RECTIFICATION',
-]);
-
 export const VOUCHER_ACTIONABLE_STATUSES: TaskStatus[] = ['AWAITING_VOUCHER', 'MARKED_COMPLETE'];
 export const VOUCHER_ACTIVE_VIEW_STATUSES: TaskStatus[] = ['ACTIVE', 'POSTPONED'];
 export const VOUCHER_VISIBLE_STATUSES: TaskStatus[] = [

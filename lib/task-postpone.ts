@@ -93,6 +93,7 @@ function buildDefaultDeadlineReminderRows(input: {
       user_id: userId,
       reminder_at: reminderIso,
       source,
+      alarm_enabled: false,
       notified_at: isPast ? seededNowIso : null,
       created_at: seededNowIso,
       updated_at: seededNowIso,
@@ -128,7 +129,7 @@ async function realignTaskRemindersAfterPostpone(
 ): Promise<{ error?: string }> {
   const { data: existingReminders, error: existingRemindersError } = await supabase
     .from('task_reminders')
-    .select('id, reminder_at, source, created_at, notified_at')
+    .select('id, reminder_at, source, alarm_enabled, created_at, notified_at')
     .eq('parent_task_id', taskId)
     .eq('user_id', userId);
 
@@ -151,10 +152,12 @@ async function realignTaskRemindersAfterPostpone(
   const nowIso = now.toISOString();
   const deadlineDeltaMs = newDeadline.getTime() - oldDeadline.getTime();
   const rowsByReminderIso = new Map<string, any>();
+  const alarmEnabledByDefaultSource = new Map<string, boolean>();
 
   for (const row of ((existingReminders as {
     reminder_at: string;
     source?: string | null;
+    alarm_enabled?: boolean | null;
     created_at: string;
   }[] | null) || [])) {
     const reminderMs = new Date(row.reminder_at).getTime();
@@ -164,6 +167,10 @@ async function realignTaskRemindersAfterPostpone(
 
     const source = row.source || MANUAL_REMINDER_SOURCE;
     if (source !== MANUAL_REMINDER_SOURCE) {
+      alarmEnabledByDefaultSource.set(
+        source,
+        Boolean(alarmEnabledByDefaultSource.get(source) || row.alarm_enabled),
+      );
       continue;
     }
 
@@ -182,6 +189,7 @@ async function realignTaskRemindersAfterPostpone(
       user_id: userId,
       reminder_at: shiftedReminderIso,
       source: MANUAL_REMINDER_SOURCE,
+      alarm_enabled: row.alarm_enabled ?? false,
       notified_at: null,
       created_at: row.created_at || nowIso,
       updated_at: nowIso,
@@ -208,12 +216,16 @@ async function realignTaskRemindersAfterPostpone(
     }
 
     const reminderIso = new Date(reminderMs).toISOString();
-    if (rowsByReminderIso.has(reminderIso)) {
+    const alarmEnabled = alarmEnabledByDefaultSource.get(String(row.source)) ?? false;
+    const existingRow = rowsByReminderIso.get(reminderIso);
+    if (existingRow) {
+      if (alarmEnabled) existingRow.alarm_enabled = true;
       continue;
     }
 
     rowsByReminderIso.set(reminderIso, {
       ...row,
+      alarm_enabled: alarmEnabled,
       notified_at: null,
       created_at: row.created_at ?? nowIso,
       updated_at: nowIso,
@@ -270,140 +282,22 @@ export async function postponeTask(
     if (!userId) {
       return { success: false, error: 'Not authenticated' };
     }
-
-    const { data: task, error: taskError } = await supabase
-      .from('tasks')
-      .select('*')
-      .eq('id', taskId)
-      .eq('user_id', userId)
-      .single();
-
-    if (taskError || !task) {
-      return { success: false, error: taskError?.message ?? 'Task not found' };
-    }
-
-    if (typeof newDeadlineIso !== 'string' || !newDeadlineIso.trim()) {
-      return { success: false, error: INVALID_DEADLINE_ERROR };
-    }
-
     const deadlineValidation = parseAndValidateFutureDeadline(newDeadlineIso);
     if (!deadlineValidation.deadline) {
       return { success: false, error: deadlineValidation.error || INVALID_DEADLINE_ERROR };
     }
-    const newDeadlineDate = deadlineValidation.deadline;
-
-    const currentDeadline = new Date((task as any).deadline);
-    if (Number.isNaN(currentDeadline.getTime())) {
-      return { success: false, error: INVALID_DEADLINE_ERROR };
-    }
-
-    const now = new Date();
-    const activeDeadlineCutoffIso = new Date(now.getTime() - DEADLINE_INCLUSIVE_MINUTE_MS).toISOString();
-
-    if (now.getTime() >= currentDeadline.getTime() + DEADLINE_INCLUSIVE_MINUTE_MS) {
-      return { success: false, error: 'Deadline has passed' };
-    }
-
-    if (!['ACTIVE', 'POSTPONED'].includes((task as any).status)) {
-      return { success: false, error: `Cannot postpone task in ${(task as any).status} status` };
-    }
-
-    if ((task as any).postponed_at) {
-      return { success: false, error: 'Task has already been postponed once' };
-    }
-
-    if ((task as any).recurrence_rule_id) {
-      const { data: recurrenceRule, error: recurrenceRuleError } = await supabase
-        .from('recurrence_rules')
-        .select('rule_config, timezone')
-        .eq('id', (task as any).recurrence_rule_id)
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (recurrenceRuleError) {
-        return { success: false, error: recurrenceRuleError.message };
-      }
-
-      if (shouldRestrictDailyPostponeToSameRuleDay((recurrenceRule as any)?.rule_config)) {
-        const recurrenceTimeZone =
-          typeof (recurrenceRule as any)?.timezone === 'string'
-            ? ((recurrenceRule as any).timezone as string)
-            : null;
-
-        const canPostponeWithinSameRuleDay = canPostponeDailyRecurringTaskToDeadline(
-          currentDeadline,
-          newDeadlineDate,
-          recurrenceTimeZone,
-        );
-
-        if (!canPostponeWithinSameRuleDay) {
-          return { success: false, error: DAILY_RECURRING_POSTPONE_SAME_DAY_ERROR };
-        }
-      }
-    }
-
-    const nowIso = now.toISOString();
     const resolvedActorUserClientInstanceId =
       actorUserClientInstanceId ?? await resolveUserClientInstanceId(userId);
-    const { data: updatedRows, error: updateError } = await supabase
-      .from('tasks')
-      .update({
-        status: 'POSTPONED',
-        deadline: newDeadlineDate.toISOString(),
-        postponed_at: nowIso,
-        updated_at: nowIso,
-      } as any)
-      .eq('id', taskId)
-      .eq('user_id', userId)
-      .in('status', ['ACTIVE', 'POSTPONED'] as any)
-      .is('postponed_at', null)
-      .gt('deadline', activeDeadlineCutoffIso)
-      .select('id');
-
-    if (updateError) {
-      return { success: false, error: updateError.message };
-    }
-    if (!updatedRows || updatedRows.length === 0) {
-      return { success: false, error: 'Task can no longer be postponed. Please refresh.' };
-    }
-
-    const [reminderRealignment, { error: eventError }] = await Promise.all([
-      realignTaskRemindersAfterPostpone(taskId, userId, currentDeadline, newDeadlineDate),
-      supabase
-        .from('task_events')
-        .insert({
-          task_id: taskId,
-          event_type: 'POSTPONE',
-          actor_id: userId,
-          actor_user_client_instance_id: resolvedActorUserClientInstanceId,
-          from_status: (task as any).status,
-          to_status: 'POSTPONED',
-          metadata: {
-            previous_deadline: currentDeadline.toISOString(),
-            new_deadline: newDeadlineDate.toISOString(),
-          },
-        } as any),
-    ]);
-
-    if (reminderRealignment.error || eventError) {
-      await supabase
-        .from('tasks')
-        .update({
-          status: (task as any).status,
-          deadline: currentDeadline.toISOString(),
-          postponed_at: null,
-          updated_at: nowIso,
-        } as any)
-        .eq('id', taskId)
-        .eq('user_id', userId);
-
-      if (reminderRealignment.error) {
-        return { success: false, error: reminderRealignment.error };
-      }
-      return { success: false, error: eventError?.message ?? 'Failed to log postpone event' };
-    }
-
-    return { success: true };
+    const { data, error } = await supabase.rpc('postpone_task_v2' as any, {
+      p_task_id: taskId,
+      p_new_deadline: deadlineValidation.deadline.toISOString(),
+      p_actor_user_client_instance_id: resolvedActorUserClientInstanceId,
+    } as any);
+    if (error) return { success: false, error: error.message };
+    const result = data as { success?: boolean; message?: string } | null;
+    return result?.success
+      ? { success: true }
+      : { success: false, error: result?.message ?? 'Could not postpone task.' };
   } catch (error: any) {
     return { success: false, error: error?.message ?? 'Could not postpone task' };
   }

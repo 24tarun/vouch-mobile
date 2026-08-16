@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
 import type { AiVouch, RecurrenceRule, RectificationRequest, Task, TaskEvent, TaskReminder } from '@/lib/types';
 import { SIGNED_URL_EXPIRY_SECONDS } from '@/lib/constants/timings';
 import { queryKeys } from '@/lib/query/keys';
 import { useRealtimeInvalidation } from '@/lib/query/useRealtimeInvalidation';
 import { formatProofTimestampOverlay } from '@/lib/proof-timestamp-mobile';
+import { confirmAuthoritativeTaskTransition } from '@/lib/tasks/useTaskTransitionExecutor';
 
 export interface TaskProofData {
   signedUrl: string;
@@ -26,6 +27,7 @@ export interface TaskDetailData {
   totalFocusedSeconds: number;
   proof: TaskProofData | null;
   rectificationRequest: RectificationRequest | null;
+  failureLedgerExists: boolean;
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -82,18 +84,21 @@ async function fetchTaskDetail(taskId: string, signal: AbortSignal): Promise<Tas
     throw new Error(taskError?.message ?? 'Task not found');
   }
 
-  const [remindersRes, eventsRes, sessionsRes, rectificationRes] = await Promise.all([
+  const [remindersRes, eventsRes, sessionsRes, rectificationRes, failureLedgerRes] = await Promise.all([
     supabase.from('task_reminders').select('*').eq('parent_task_id', taskId).order('reminder_at', { ascending: true }).abortSignal(signal),
     supabase.from('task_events').select('*').eq('task_id', taskId).order('created_at', { ascending: true }).abortSignal(signal),
     supabase.from('pomo_sessions').select('elapsed_seconds').eq('task_id', taskId).neq('status', 'DELETED').abortSignal(signal),
     supabase.from('rectification_requests').select('*').eq('task_id', taskId)
       .order('created_at', { ascending: false }).limit(1).abortSignal(signal).maybeSingle(),
+    supabase.from('ledger_entries').select('id').eq('task_id', taskId)
+      .in('entry_type', ['denied', 'missed', 'surrendered']).limit(1).abortSignal(signal),
   ]);
 
   if (remindersRes.error) throw new Error(remindersRes.error.message);
   if (eventsRes.error) throw new Error(eventsRes.error.message);
   if (sessionsRes.error) throw new Error(sessionsRes.error.message);
   if (rectificationRes.error) throw new Error(rectificationRes.error.message);
+  if (failureLedgerRes.error) throw new Error(failureLedgerRes.error.message);
 
   const totalFocusedSeconds = ((sessionsRes.data ?? []) as { elapsed_seconds: number | null }[])
     .reduce((sum, session) => sum + Number(session.elapsed_seconds ?? 0), 0);
@@ -171,6 +176,7 @@ async function fetchTaskDetail(taskId: string, signal: AbortSignal): Promise<Tas
     totalFocusedSeconds,
     proof,
     rectificationRequest: (rectificationRes.data as RectificationRequest | null) ?? null,
+    failureLedgerExists: (failureLedgerRes.data?.length ?? 0) > 0,
   };
 }
 
@@ -183,6 +189,7 @@ export function taskDetailQueryOptions(taskId: string) {
 }
 
 export function useTaskDetail(taskId: string | null | undefined) {
+  const queryClient = useQueryClient();
   const normalizedTaskId = (taskId ?? '').trim();
   const isValidUuid = UUID_REGEX.test(normalizedTaskId);
   const queryTaskId = isValidUuid ? normalizedTaskId : null;
@@ -218,6 +225,7 @@ export function useTaskDetail(taskId: string | null | undefined) {
           { table: 'task_events', filter: `task_id=eq.${queryTaskId}` },
           { table: 'task_completion_proofs', filter: `task_id=eq.${queryTaskId}` },
           { table: 'rectification_requests', filter: `task_id=eq.${queryTaskId}` },
+          { table: 'ledger_entries', filter: `task_id=eq.${queryTaskId}` },
           { table: 'pomo_sessions', filter: `task_id=eq.${queryTaskId}` },
           ...(recurrenceRuleId
             ? [{ table: 'recurrence_rules', filter: `id=eq.${recurrenceRuleId}` }]
@@ -227,10 +235,21 @@ export function useTaskDetail(taskId: string | null | undefined) {
     [queryTaskId, recurrenceRuleId],
   );
 
+  const handleRealtimePayload = (payload: unknown) => {
+    const typed = payload as { table?: string; eventType?: string; new?: Partial<Task> | null };
+    if (typed.table !== 'tasks' || typed.eventType === 'DELETE' || !typed.new?.id) return;
+    confirmAuthoritativeTaskTransition(typed.new.id);
+    queryClient.setQueryData<TaskDetailData>(queryKeys.taskDetail(queryTaskId), (current) => current ? {
+      ...current,
+      task: current.task ? { ...current.task, ...typed.new } as Task : current.task,
+    } : current);
+  };
+
   useRealtimeInvalidation({
     channelName: `task-detail:${queryTaskId ?? 'unknown'}`,
     enabled: Boolean(queryTaskId),
     subscriptions,
+    onPayload: handleRealtimePayload,
     invalidateKeys: [queryKeys.taskDetail(queryTaskId)],
   });
 

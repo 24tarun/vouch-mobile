@@ -89,16 +89,6 @@ export async function decideTaskRectification(
   return firstRow(data as { task_id: string; owner_id: string; resolution: string }[] | null);
 }
 
-export async function authorizeTaskRectification(taskId: string) {
-  const { instanceId } = await authContext();
-  const { data, error } = await supabase.rpc('authorize_task_rectification', {
-    p_task_id: taskId,
-    p_actor_user_client_instance_id: instanceId,
-  });
-  if (error) throwRpcError(error);
-  return firstRow(data as { task_id: string; owner_id: string }[] | null);
-}
-
 export async function appealAiRectification(requestId: string, reason?: string | null) {
   const { instanceId } = await authContext();
   const { data, error } = await supabase.rpc('submit_rectification_ai_appeal', {

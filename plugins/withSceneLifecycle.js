@@ -1,6 +1,7 @@
 const { withAppDelegate, withInfoPlist } = require('@expo/config-plugins');
 
 const SCENE_DELEGATE_MARKER = '// @generated begin vouch-scene-lifecycle';
+const POMO_LIFECYCLE_IMPORT = 'import VouchPomoLifecycle';
 
 function withSceneManifest(config) {
   return withInfoPlist(config, (nextConfig) => {
@@ -25,8 +26,22 @@ function withSceneDelegate(config) {
       throw new Error('[withSceneLifecycle] A Swift AppDelegate is required.');
     }
 
-    const contents = nextConfig.modResults.contents;
+    let contents = nextConfig.modResults.contents;
+    if (!contents.includes(POMO_LIFECYCLE_IMPORT)) {
+      contents = `${POMO_LIFECYCLE_IMPORT}\n${contents}`;
+    }
     if (contents.includes(SCENE_DELEGATE_MARKER) || contents.includes('@objc(SceneDelegate)')) {
+      if (!contents.includes('sceneDidDisconnect(_ scene: UIScene)')) {
+        contents = contents.replace(
+          '  private func open(_ urlContext: UIOpenURLContext) {',
+          `  public func sceneDidDisconnect(_ scene: UIScene) {
+    PomoLifecycleExitRequest.sendIfArmed()
+  }
+
+  private func open(_ urlContext: UIOpenURLContext) {`,
+        );
+      }
+      nextConfig.modResults.contents = contents;
       return nextConfig;
     }
 
@@ -74,6 +89,10 @@ public class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       continue: userActivity,
       restorationHandler: { _ in }
     )
+  }
+
+  public func sceneDidDisconnect(_ scene: UIScene) {
+    PomoLifecycleExitRequest.sendIfArmed()
   }
 
   private func open(_ urlContext: UIOpenURLContext) {

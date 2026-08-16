@@ -63,6 +63,8 @@ const defaultProps = {
   failureCostSelection: undefined,
   setFailureCostSelection: jest.fn(),
   draftReminders: [],
+  alarmControlsAvailable: false,
+  onToggleReminderAlarm: jest.fn(),
   onRemoveReminder: jest.fn(),
   showCustomReminderAndroidPicker: false,
   customReminderDate: new Date('2026-05-05T12:00:00.000Z'),
@@ -147,11 +149,13 @@ describe('TaskCreatorOverlay autofill prevention', () => {
         id: 'preset-10m',
         source: 'DEFAULT_DEADLINE_10M',
         reminderAt: new Date(2026, 4, 5, 11, 50, 0, 0),
+        alarmEnabled: false,
       },
       {
         id: 'preset-due',
         source: 'DEFAULT_DEADLINE_DUE',
         reminderAt: new Date(2026, 4, 5, 12, 0, 0, 0),
+        alarmEnabled: false,
       },
     ];
 
@@ -164,5 +168,36 @@ describe('TaskCreatorOverlay autofill prevention', () => {
 
     expect(getByText('11:50 05/05/26')).toBeTruthy();
     expect(queryByText('12:00 05/05/26')).toBeNull();
+  });
+
+  it('shows the shared alarm action only when AlarmKit controls are available', () => {
+    const reminder: DraftReminder = {
+      id: 'manual-reminder',
+      source: 'MANUAL',
+      reminderAt: new Date(2026, 4, 5, 11, 30, 0, 0),
+      alarmEnabled: false,
+    };
+    const onToggleReminderAlarm = jest.fn();
+    const { getByLabelText, rerender, queryByLabelText } = render(
+      <TaskCreatorOverlay
+        {...defaultProps}
+        alarmControlsAvailable
+        draftReminders={[reminder]}
+        onToggleReminderAlarm={onToggleReminderAlarm}
+      />,
+    );
+
+    fireEvent.press(getByLabelText('Enable alarm for reminder'));
+    expect(onToggleReminderAlarm).toHaveBeenCalledWith(reminder);
+
+    rerender(
+      <TaskCreatorOverlay
+        {...defaultProps}
+        alarmControlsAvailable={false}
+        draftReminders={[reminder]}
+        onToggleReminderAlarm={onToggleReminderAlarm}
+      />,
+    );
+    expect(queryByLabelText('Enable alarm for reminder')).toBeNull();
   });
 });

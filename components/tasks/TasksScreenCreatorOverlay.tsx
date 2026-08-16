@@ -7,6 +7,10 @@ import { type QueryClient } from '@tanstack/react-query';
 import Toast from 'react-native-toast-message';
 import { supabase } from '@/lib/supabase';
 import { syncLocalReminderNotificationsAsync } from '@/lib/notifications';
+import {
+  ensureReminderAlarmAuthorizationAsync,
+  useReminderAlarmAvailability,
+} from '@/lib/reminder-alarms';
 import { syncGoogleCalendarTaskAfterCreate } from '@/lib/google-calendar-mobile-sync';
 import { resolveUserClientInstanceId } from '@/lib/user-client-instance';
 import {
@@ -26,6 +30,10 @@ import {
 } from '@/lib/task-title-parser';
 import { formatFailureCostFromCents, getFailureCostBounds, isValidFailureCostCents } from '@/lib/domain/failure-cost';
 import { sortDraftReminders } from '@/components/tasks/helpers';
+import {
+  buildReminderCreationArrays,
+  carryReminderAlarmSelectionsBySource,
+} from '@/components/tasks/reminder-alarm-state';
 import {
   type DraftReminder,
   type DraftReminderPresetSource,
@@ -57,7 +65,6 @@ interface FriendProfileShape {
   default_failure_cost_cents: number | null;
   default_voucher_id: string | null;
   default_requires_proof_for_all_tasks: boolean | null;
-  default_task_deadline_time: string | null;
   deadline_one_hour_warning_enabled: boolean | null;
   deadline_final_warning_enabled: boolean | null;
   deadline_due_warning_enabled: boolean | null;
@@ -120,6 +127,7 @@ function buildPresetDeadlineReminders(
       id: 'preset-deadline-1h',
       source: 'DEFAULT_DEADLINE_1H',
       reminderAt: new Date(deadline.getTime() - 60 * 60 * 1000),
+      alarmEnabled: false,
     });
   }
   if (finalEnabled && !removedPresetSources.includes('DEFAULT_DEADLINE_10M')) {
@@ -127,6 +135,7 @@ function buildPresetDeadlineReminders(
       id: 'preset-deadline-10m',
       source: 'DEFAULT_DEADLINE_10M',
       reminderAt: new Date(deadline.getTime() - 10 * 60 * 1000),
+      alarmEnabled: false,
     });
   }
   if (dueEnabled && !removedPresetSources.includes('DEFAULT_DEADLINE_DUE')) {
@@ -134,6 +143,7 @@ function buildPresetDeadlineReminders(
       id: 'preset-deadline-due',
       source: 'DEFAULT_DEADLINE_DUE',
       reminderAt: new Date(deadline.getTime()),
+      alarmEnabled: false,
     });
   }
 
@@ -152,10 +162,11 @@ function buildManualReminderOffsetsMs(deadline: Date, reminders: DraftReminder[]
 
   const unique = new Set<number>();
   for (const reminder of reminders) {
+    if (reminder.source !== 'MANUAL') continue;
     const reminderMs = reminder.reminderAt.getTime();
     if (Number.isNaN(reminderMs)) continue;
-    const offset = deadlineMs - reminderMs;
-    if (offset > 0) unique.add(offset);
+    const offset = reminderMs - deadlineMs;
+    if (offset <= 0) unique.add(offset);
   }
 
   return Array.from(unique.values()).sort((a, b) => a - b);
@@ -246,6 +257,7 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
   const [isTitleFocused, setIsTitleFocused] = useState(false);
   const [isSubtaskFocused, setIsSubtaskFocused] = useState(false);
   const [isCreatingTask, setIsCreatingTask] = useState(false);
+  const alarmControlsAvailable = useReminderAlarmAvailability();
 
   const {
     quota: aiVoucherQuota,
@@ -377,7 +389,11 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
 
     setDraftReminders((prev) => {
       const custom = prev.filter((item) => item.source === 'MANUAL');
-      return sortDraftReminders([...custom, ...presetReminders]);
+      const nextPresets = carryReminderAlarmSelectionsBySource(
+        prev.filter((item) => item.source !== 'MANUAL'),
+        presetReminders,
+      );
+      return sortDraftReminders([...custom, ...nextPresets]);
     });
   }, [
     deadlineDate,
@@ -490,6 +506,16 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
     }
   }
 
+  async function handleToggleReminderAlarm(reminder: DraftReminder) {
+    if (!alarmControlsAvailable) return;
+    const nextEnabled = !reminder.alarmEnabled;
+    if (nextEnabled && !await ensureReminderAlarmAuthorizationAsync()) return;
+
+    setDraftReminders((prev) => prev.map((item) => (
+      item.id === reminder.id ? { ...item, alarmEnabled: nextEnabled } : item
+    )));
+  }
+
   function handleAddCustomReminder(input?: Date) {
     const candidate = new Date(input ?? customReminderDate);
     candidate.setSeconds(0, 0);
@@ -521,6 +547,7 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
         id: `custom-${Date.now()}`,
         reminderAt: candidate,
         source: 'MANUAL',
+        alarmEnabled: false,
       },
     ]));
 
@@ -821,12 +848,15 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
     const oneHourEnabled = friendProfile?.deadline_one_hour_warning_enabled ?? true;
     const finalEnabled = friendProfile?.deadline_final_warning_enabled ?? true;
     const dueEnabled = friendProfile?.deadline_due_warning_enabled ?? true;
-    const recalculatedPresetReminders = buildPresetDeadlineReminders(
-      deadlineToCreate,
-      removedPresetSources,
-      oneHourEnabled,
-      finalEnabled,
-      dueEnabled,
+    const recalculatedPresetReminders = carryReminderAlarmSelectionsBySource(
+      draftReminders.filter((item) => item.source !== 'MANUAL'),
+      buildPresetDeadlineReminders(
+        deadlineToCreate,
+        removedPresetSources,
+        oneHourEnabled,
+        finalEnabled,
+        dueEnabled,
+      ),
     );
     const manualDraftReminders = draftReminders.filter((item) => item.source === 'MANUAL');
     const effectiveDraftReminders = sortDraftReminders([...manualDraftReminders, ...recalculatedPresetReminders]);
@@ -834,14 +864,21 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
       id: `parser-reminder-${index}-${hours}-${minutes}`,
       source: 'MANUAL',
       reminderAt: buildReminderDateOnDeadlineDay(deadlineToCreate, hours, minutes),
+      alarmEnabled: false,
     }));
     const reminderByIso = new Map<string, DraftReminder>();
     for (const reminder of [...effectiveDraftReminders, ...parserReminderEntries]) {
       const iso = reminder.reminderAt.toISOString();
-      if (!reminderByIso.has(iso)) reminderByIso.set(iso, reminder);
+      const existing = reminderByIso.get(iso);
+      if (!existing) {
+        reminderByIso.set(iso, reminder);
+      } else if (reminder.alarmEnabled && !existing.alarmEnabled) {
+        reminderByIso.set(iso, { ...existing, alarmEnabled: true });
+      }
     }
     const remindersToCreate = sortDraftReminders(Array.from(reminderByIso.values()));
     const atomicCreateReminders = remindersToCreate.filter((reminder) => reminder.source !== 'DEFAULT_DEADLINE_DUE');
+    const atomicReminderPayload = buildReminderCreationArrays(atomicCreateReminders);
     const dueReminderToCreate = remindersToCreate.find((reminder) => reminder.source === 'DEFAULT_DEADLINE_DUE') ?? null;
     const hasReminderAfterDeadline = remindersToCreate.some(
       (reminder) => reminder.reminderAt.getTime() > deadlineToCreate.getTime(),
@@ -936,8 +973,9 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
         p_google_event_color_id: googleEventColorId,
         p_created_by_user_client_instance_id: userClientInstanceId,
         p_subtasks: trimmedSubtaskTitles,
-        p_reminder_at: atomicCreateReminders.map((reminder) => reminder.reminderAt.toISOString()),
-        p_reminder_sources: atomicCreateReminders.map((reminder) => reminder.source),
+        p_reminder_at: atomicReminderPayload.reminderAt,
+        p_reminder_sources: atomicReminderPayload.reminderSources,
+        p_reminder_alarm_enabled: atomicReminderPayload.reminderAlarmEnabled,
         p_recurrence_type: effectiveRecurrenceType || null,
         p_recurrence_interval: effectiveRecurrenceType ? 1 : null,
         p_recurrence_days: recurrenceDaysToUse,
@@ -978,6 +1016,7 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
             user_id: currentUserId,
             reminder_at: dueReminderIso,
             source: 'DEFAULT_DEADLINE_DUE',
+            alarm_enabled: dueReminderToCreate.alarmEnabled,
             notified_at: null,
           } as any, { onConflict: 'parent_task_id,reminder_at', ignoreDuplicates: true });
 
@@ -1072,6 +1111,8 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
         failureCostSelection={failureCostSelection}
         setFailureCostSelection={setFailureCostSelection}
         draftReminders={draftReminders}
+        alarmControlsAvailable={alarmControlsAvailable}
+        onToggleReminderAlarm={handleToggleReminderAlarm}
         onRemoveReminder={handleRemoveReminder}
         showCustomReminderAndroidPicker={showCustomReminderAndroidPicker}
         customReminderDate={customReminderDate}

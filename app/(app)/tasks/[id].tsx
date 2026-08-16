@@ -28,7 +28,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import Toast from 'react-native-toast-message';
 import { DEFAULT_REMINDER_OFFSET_MS, normalizePomoDurationMinutes } from '@/lib/constants/timings';
 import { supabase } from '@/lib/supabase';
-import { purgeTaskProofForFinalState, queueAiEvalForTask, queueAiRectificationEval, queueRectificationNotification, removeCurrentTaskProofAsset, uploadTaskProofAsset } from '@/lib/task-proof-upload';
+import { purgeTaskProofForFinalState, queueAiRectificationEval, queueRectificationNotification, removeCurrentTaskProofAsset, uploadTaskProofAsset } from '@/lib/task-proof-upload';
 import { runRectificationAppealFlow } from '@/lib/tasks/rectification-appeal-flow';
 import {
   completeTask,
@@ -37,17 +37,23 @@ import {
   undoCompleteTask,
   deleteTask,
   surrenderTask,
+  submitAiAppealTask,
+  escalateAiTask,
+  acceptAiDenialTask,
+  overrideTask,
   postponeTaskDeadline,
   isTaskWithinDeleteWindow,
+  type TaskMutationResult,
   type PausedRecurrenceSettings,
 } from '@/lib/tasks/task-actions';
+import { useTaskTransitionExecutor } from '@/lib/tasks/useTaskTransitionExecutor';
+import type { TaskCommandResult } from '@/lib/tasks/task-transition-cache';
 import { syncLocalReminderNotificationsAsync } from '@/lib/notifications';
 import { type Colors, radius, spacing, typography } from '@/lib/theme';
 import { useTheme } from '@/lib/ThemeContext';
 import { StatusPill } from '@/components/StatusPill';
 import { usePomodoro } from '@/components/pomodoro/PomodoroProvider';
 import type { Currency, RecurrenceRule, Task, TaskReminder } from '@/lib/types';
-import { resolveUserClientInstanceId } from '@/lib/user-client-instance';
 import { AI_PROFILE_ID, AI_PROFILE_USERNAME } from '@/lib/constants/ai-profile';
 import { useAuth } from '@/hooks/useAuth';
 import { useTaskDetail } from '@/lib/hooks/useTaskDetail';
@@ -58,12 +64,18 @@ import { getDefaultDeadline } from '@/lib/task-title-parser';
 import { PostponeDeadlineModal } from '@/components/tasks/PostponeDeadlineModal';
 import { LegacyPostponeCalendarPicker } from '@/components/tasks/LegacyPostponeCalendarPicker';
 import { ProofCaptureModal } from '@/components/tasks/ProofCaptureModal';
+import { ReminderAlarmButton } from '@/components/tasks/ReminderAlarmButton';
+import {
+  ensureReminderAlarmAuthorizationAsync,
+  useReminderAlarmAvailability,
+} from '@/lib/reminder-alarms';
 import {
   PausedRecurrenceEditorSheet,
   type RecurrenceEditorField,
 } from '@/components/tasks/PausedRecurrenceEditorSheet';
 import { TaskTimeline } from '@/components/tasks/TaskTimeline';
 import { COMPLETION_EDITABLE_STATUSES, DEADLINE_INCLUSIVE_MINUTE_MS, isTaskCompletionLocked } from '@/lib/tasks/task-completion-lock';
+import { getEffectiveTaskStatus } from '@/lib/tasks/task-effective-status';
 import {
   appealAiRectification,
   cancelTaskRectification,
@@ -76,6 +88,23 @@ import {
 } from '@/lib/rectification';
 
 const MAX_AI_RESUBMITS = 3;
+
+function toTaskCommandResult(result: TaskMutationResult): TaskCommandResult {
+  if (!result.success) {
+    return {
+      success: false,
+      code: result.errorCode ?? 'STALE_STATUS',
+      message: result.error ?? 'Could not update task.',
+    };
+  }
+  return {
+    success: true,
+    task: result.task ?? null,
+    deletedTaskId: result.deletedTaskId,
+    fromStatus: result.fromStatus ?? 'ACTIVE',
+    toStatus: result.toStatus ?? null,
+  };
+}
 
 // ─── Button color tokens ──────────────────────────────────────────────────────
 
@@ -123,6 +152,16 @@ function formatFullDeadline(iso: string): string {
   const dayName = d.toLocaleDateString('en-GB', { weekday: 'long' });
   const month = d.toLocaleDateString('en-GB', { month: 'long' });
   return `${dayName} ${getOrdinal(d.getDate())} ${month} · ${time}`;
+}
+
+function formatReminderDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = String(date.getFullYear()).slice(-2);
+  return `${time} ${day}/${month}/${year}`;
 }
 
 function formatDeadlineWithTimeOfDay(iso: string, timeOfDay: string | undefined): string {
@@ -274,10 +313,19 @@ export default function TaskDetailScreen() {
   const isValidId = optimisticTask || UUID_REGEX.test(routeTaskId);
   const router = useRouter();
   const queryClient = useQueryClient();
+  const taskTransition = useTaskTransitionExecutor();
   const { width: screenWidth } = useWindowDimensions();
   const { user, profile } = useAuth();
   const detail = useTaskDetail(isValidId && routeTaskId ? routeTaskId : null);
-  const task = detail.data?.task ?? null;
+  const rawTask = detail.data?.task ?? null;
+  const [taskActionNowMs, setTaskActionNowMs] = useState(() => Date.now());
+  const task = useMemo(() => {
+    if (!rawTask) return null;
+    const effectiveStatus = getEffectiveTaskStatus(rawTask, taskActionNowMs);
+    return effectiveStatus === rawTask.status
+      ? rawTask
+      : { ...rawTask, status: effectiveStatus as Task['status'] };
+  }, [rawTask, taskActionNowMs]);
   const handleBack = () => {
     if (back === 'friends') {
       router.navigate('/friends' as any);
@@ -447,6 +495,7 @@ export default function TaskDetailScreen() {
   const [isEditingPomo, setIsEditingPomo] = useState(false);
   const [expandedPanel, setExpandedPanel] = useState<'reminders' | null>(null);
   const [isMutatingReminder, setIsMutatingReminder] = useState(false);
+  const alarmControlsAvailable = useReminderAlarmAvailability();
   const [customReminderDate, setCustomReminderDate] = useState<Date>(() => {
     const d = new Date();
     d.setMinutes(d.getMinutes() + 30, 0, 0);
@@ -458,19 +507,14 @@ export default function TaskDetailScreen() {
   const [proofUploading, setProofUploading] = useState(false);
   const proofUploadLockRef = useRef(false);
   const [proofRemoving, setProofRemoving] = useState(false);
-  const [isOverriding, setIsOverriding] = useState(false);
   const [rectificationSheetOpen, setRectificationSheetOpen] = useState(false);
   const [rectificationTarget, setRectificationTarget] = useState<RectificationTarget>('ORIGINAL_VOUCHER');
   const [rectificationReason, setRectificationReason] = useState('');
   const [rectificationBusy, setRectificationBusy] = useState(false);
   const [rectificationProofAsset, setRectificationProofAsset] = useState<ImagePickerAsset | null>(null);
   const [rectificationPasses, setRectificationPasses] = useState({ used: 0, reserved: 0, limit: 5 });
-  const [isUndoingComplete, setIsUndoingComplete] = useState(false);
   const [isTogglingRepetitions, setIsTogglingRepetitions] = useState(false);
   const [isStoppingRepetitions, setIsStoppingRepetitions] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [taskActionNowMs, setTaskActionNowMs] = useState(() => Date.now());
-
   useEffect(() => {
     const intervalId = setInterval(() => setTaskActionNowMs(Date.now()), 15000);
     return () => clearInterval(intervalId);
@@ -489,11 +533,6 @@ export default function TaskDetailScreen() {
     const timeoutId = setTimeout(() => setTaskActionNowMs(Date.now()), delayMs + 1);
     return () => clearTimeout(timeoutId);
   }, [task]);
-  const [isCompleting, setIsCompleting] = useState(false);
-  const [isPostponing, setIsPostponing] = useState(false);
-  const [isEscalating, setIsEscalating] = useState(false);
-  const [isAcceptingDenial, setIsAcceptingDenial] = useState(false);
-  const [isSubmittingAiReview, setIsSubmittingAiReview] = useState(false);
   const [postponePickerOpen, setPostponePickerOpen] = useState(false);
   const [postponePickerDate, setPostponePickerDate] = useState<Date>(() => getDefaultDeadline());
   const [refreshing, setRefreshing] = useState(false);
@@ -581,7 +620,7 @@ export default function TaskDetailScreen() {
     requireUploadedProof?: boolean;
     successMessage?: string;
   }): Promise<boolean> {
-    if (!task || !user?.id || isSubmittingAiReview) return false;
+    if (!task || !user?.id) return false;
     if (task.user_id !== user.id || task.status !== 'AWAITING_USER' || task.voucher_id !== AI_PROFILE_ID) {
       Alert.alert('Cannot submit', 'Task is no longer awaiting AI appeal submission.');
       return false;
@@ -591,49 +630,24 @@ export default function TaskDetailScreen() {
       return false;
     }
 
-    setIsSubmittingAiReview(true);
-    try {
-      const nowIso = new Date().toISOString();
-      const { data: updatedRows, error: statusUpdateError } = await supabase
-        .from('tasks')
-        .update({
-          status: 'AWAITING_AI',
-          updated_at: nowIso,
-        } as any)
-        .eq('id', task.id)
-        .eq('user_id', user.id)
-        .eq('status', 'AWAITING_USER')
-        .eq('voucher_id', AI_PROFILE_ID)
-        .select('id');
-
-      if (statusUpdateError) {
-        Alert.alert('Could not submit', statusUpdateError.message);
-        return false;
-      }
-      if (!updatedRows || updatedRows.length === 0) {
-        Alert.alert('Could not submit', 'Task changed before submission.');
-        return false;
-      }
-
-      const queueResult = await queueAiEvalForTask(task.id);
-      if (!queueResult.success) {
-        Alert.alert('Submission failed', queueResult.error);
-        return false;
-      }
-
-      await Promise.resolve(detail.refetch());
-      invalidateDerivedTaskViews();
-      Toast.show({
-        type: 'proofSuccess',
-        text1: options?.successMessage ?? 'Submitted to AI',
-        position: 'bottom',
-        bottomOffset: 84,
-        visibilityTime: 2200,
-      });
-      return true;
-    } finally {
-      setIsSubmittingAiReview(false);
+    const result = await taskTransition.execute({
+      type: 'submit-ai-appeal',
+      taskId: task.id,
+      ownerId: task.user_id,
+    }, async () => toTaskCommandResult(await submitAiAppealTask(task.id)));
+    if (!result.success) {
+      Alert.alert('Submission failed', result.message);
+      return false;
     }
+    invalidateDerivedTaskViews();
+    Toast.show({
+      type: 'proofSuccess',
+      text1: options?.successMessage ?? 'Submitted to AI',
+      position: 'bottom',
+      bottomOffset: 84,
+      visibilityTime: 2200,
+    });
+    return true;
   }
 
   async function uploadSelectedProof(
@@ -678,18 +692,22 @@ export default function TaskDetailScreen() {
       } : previous);
       await Promise.resolve(detail.refetch());
       if (shouldAutoCompleteAfterUpload) {
-        setIsCompleting(true);
-        let completeResult: Awaited<ReturnType<typeof completeTask>>;
-        try {
-          completeResult = await completeTask(task.id);
-        } finally {
-          setIsCompleting(false);
-        }
+        const predictedStatus = task.voucher_id === user?.id
+          ? 'ACCEPTED'
+          : task.voucher_id === AI_PROFILE_ID
+            ? 'AWAITING_AI'
+            : 'AWAITING_VOUCHER';
+        const completeResult = await taskTransition.execute({
+          type: 'complete',
+          taskId: task.id,
+          ownerId: task.user_id,
+          predictedStatus,
+        }, async () => toTaskCommandResult(await completeTask(task.id, new Date())));
         if (!completeResult.success) {
-          Alert.alert('Proof uploaded, but could not complete task', completeResult.error ?? 'Unknown error');
+          Alert.alert('Proof uploaded, but could not complete task', completeResult.message);
           return false;
         }
-        if (completeResult.userId) await syncLocalReminderNotificationsAsync(completeResult.userId);
+        if (user?.id) await syncLocalReminderNotificationsAsync(user.id);
         await Promise.resolve(detail.refetch());
       }
       if (shouldQueueAiAfterUpload) {
@@ -852,118 +870,41 @@ export default function TaskDetailScreen() {
   }
 
   async function handleEscalateToFriend(friendId: string) {
-    if (!task || !user?.id || isEscalating) return;
-    setIsEscalating(true);
-    try {
-      if (task.user_id !== user.id) {
-        Alert.alert('Not authorised', 'You can only escalate your own task.');
-        return;
-      }
-      if (task.status !== 'AWAITING_USER') {
-        Alert.alert('Cannot escalate', `Task is currently ${task.status}.`);
-        return;
-      }
-      if (task.voucher_id !== AI_PROFILE_ID || task.ai_escalated_from) {
-        Alert.alert('Cannot escalate', 'This task is not eligible for AI escalation.');
-        return;
-      }
-      if (friendId === AI_PROFILE_ID || friendId === user.id) {
-        Alert.alert('Cannot escalate', 'Please choose a friend.');
-        return;
-      }
-      const { data: friendship, error: friendshipError } = await (supabase.from('friendships') as any)
-        .select('friend_id')
-        .eq('user_id', user.id)
-        .eq('friend_id', friendId)
-        .maybeSingle();
-      if (friendshipError) {
-        Alert.alert('Cannot escalate', friendshipError.message);
-        return;
-      }
-      if (!friendship) {
-        Alert.alert('Cannot escalate', 'Please choose one of your friends.');
-        return;
-      }
-      const nowIso = new Date().toISOString();
-      const actorUserClientInstanceId = await resolveUserClientInstanceId(user.id);
-
-      if (hasUploadedProof) {
-        const { error: reassignProofError } = await supabase
-          .from('task_completion_proofs')
-          .update({
-            voucher_id: friendId,
-            updated_at: nowIso,
-          } as any)
-          .eq('task_id', task.id)
-          .eq('owner_id', user.id)
-          .eq('upload_state', 'UPLOADED')
-          .not('object_path', 'is', null)
-          .select('id');
-
-        if (reassignProofError) {
-          Alert.alert('Escalation failed', `Could not attach proof for the selected friend: ${reassignProofError.message}`);
-          return;
-        }
-      }
-
-      const { data: updatedRows, error: updateError } = await supabase
-        .from('tasks')
-        .update({
-          voucher_id: friendId,
-          ai_escalated_from: true,
-          status: 'AWAITING_VOUCHER',
-          voucher_response_deadline: getVoucherResponseDeadlineIso(),
-          updated_at: nowIso,
-        })
-        .eq('id', task.id)
-        .eq('user_id', user.id)
-        .eq('status', 'AWAITING_USER')
-        .select('id');
-
-      if (updateError) {
-        Alert.alert('Escalation failed', updateError.message);
-        return;
-      }
-      if (!updatedRows || updatedRows.length === 0) {
-        Alert.alert('Escalation failed', 'Task is no longer in AWAITING_USER.');
-        return;
-      }
-
-      const { error: eventError } = await supabase.from('task_events').insert([
-        {
-          task_id: task.id,
-          event_type: 'ESCALATE',
-          actor_id: user.id,
-          actor_user_client_instance_id: actorUserClientInstanceId,
-          from_status: 'AWAITING_USER',
-          to_status: 'ESCALATED',
-          metadata: { new_voucher_id: friendId },
-        },
-        {
-          task_id: task.id,
-          event_type: 'AI_ESCALATE_TO_HUMAN',
-          actor_id: user.id,
-          actor_user_client_instance_id: actorUserClientInstanceId,
-          from_status: 'ESCALATED',
-          to_status: 'AWAITING_VOUCHER',
-          metadata: { new_voucher_id: friendId },
-        },
-      ] as any);
-
-      if (eventError) {
-        Alert.alert('Escalated', `Task escalated, but event logging failed: ${eventError.message}`);
-      }
-
-      setEscalationPickerOpen(false);
-      await Promise.resolve(detail.refetch());
-      invalidateDerivedTaskViews();
-    } finally {
-      setIsEscalating(false);
+    if (!task || !user?.id) return;
+    if (task.user_id !== user.id) {
+      Alert.alert('Not authorised', 'You can only escalate your own task.');
+      return;
     }
+    if (task.status !== 'AWAITING_USER') {
+      Alert.alert('Cannot escalate', `Task is currently ${task.status}.`);
+      return;
+    }
+    if (task.voucher_id !== AI_PROFILE_ID || task.ai_escalated_from) {
+      Alert.alert('Cannot escalate', 'This task is not eligible for AI escalation.');
+      return;
+    }
+    if (friendId === AI_PROFILE_ID || friendId === user.id) {
+      Alert.alert('Cannot escalate', 'Please choose a friend.');
+      return;
+    }
+    const responseDeadline = getVoucherResponseDeadlineIso();
+    const result = await taskTransition.execute({
+      type: 'escalate-ai',
+      taskId: task.id,
+      ownerId: task.user_id,
+      friendId,
+      voucherResponseDeadline: responseDeadline,
+    }, async () => toTaskCommandResult(await escalateAiTask(task.id, friendId)));
+    if (!result.success) {
+      Alert.alert('Escalation failed', result.message);
+      return;
+    }
+    setEscalationPickerOpen(false);
+    invalidateDerivedTaskViews();
   }
 
   async function handleAcceptDenial() {
-    if (!task || !user?.id || isAcceptingDenial) return;
+    if (!task || !user?.id) return;
     const confirmed = await new Promise<boolean>((resolve) => {
       Alert.alert(
         'Accept denial?',
@@ -976,51 +917,21 @@ export default function TaskDetailScreen() {
     });
     if (!confirmed) return;
 
-    setIsAcceptingDenial(true);
-    try {
-      if (task.user_id !== user.id || task.status !== 'AWAITING_USER') {
-        Alert.alert('Cannot finalize', 'Task is no longer awaiting your decision.');
-        return;
-      }
-
-      const nowIso = new Date().toISOString();
-      const actorUserClientInstanceId = await resolveUserClientInstanceId(user.id);
-
-      const { data: updatedRows, error: updateError } = await supabase
-        .from('tasks')
-        .update({ status: 'DENIED', updated_at: nowIso } as any)
-        .eq('id', task.id)
-        .eq('user_id', user.id)
-        .eq('status', 'AWAITING_USER')
-        .select('id');
-
-      if (updateError) {
-        Alert.alert('Could not finalize denial', updateError.message);
-        return;
-      }
-      if (!updatedRows || updatedRows.length === 0) {
-        Alert.alert('Could not finalize denial', 'Task status changed before confirmation.');
-        return;
-      }
-
-      const { error: eventError } = await supabase.from('task_events').insert({
-          task_id: task.id,
-          event_type: 'ACCEPT_DENIAL',
-          actor_id: user.id,
-          actor_user_client_instance_id: actorUserClientInstanceId,
-          from_status: 'AWAITING_USER',
-          to_status: 'DENIED',
-        } as any);
-
-      if (eventError) {
-        Alert.alert('Denial finalized', `Task is denied, but event logging failed: ${eventError.message}`);
-      }
-
-      await Promise.resolve(detail.refetch());
-      invalidateDerivedTaskViews();
-    } finally {
-      setIsAcceptingDenial(false);
+    if (task.user_id !== user.id || task.status !== 'AWAITING_USER') {
+      Alert.alert('Cannot finalize', 'Task is no longer awaiting your decision.');
+      return;
     }
+
+    const result = await taskTransition.execute({
+      type: 'accept-ai-denial',
+      taskId: task.id,
+      ownerId: task.user_id,
+    }, async () => toTaskCommandResult(await acceptAiDenialTask(task.id)));
+    if (!result.success) {
+      Alert.alert('Could not finalize denial', result.message);
+      return;
+    }
+    invalidateDerivedTaskViews();
   }
 
   async function handleSubmitAiReview() {
@@ -1067,9 +978,26 @@ export default function TaskDetailScreen() {
         savedRequest = updated ?? rectificationRequest;
         if (updated) void queueRectificationNotification(task.id, updated.id, 'UPDATED');
       } else {
-        const created = await requestTaskRectification(task.id, rectificationTarget, rectificationReason);
-        savedRequest = created;
-        void queueRectificationNotification(task.id, created.id, 'REQUESTED');
+        const createdRequestRef: { current: typeof rectificationRequest } = { current: null };
+        const transitionResult = await taskTransition.execute({
+          type: 'request-rectification',
+          taskId: task.id,
+          ownerId: task.user_id,
+        }, async () => {
+          createdRequestRef.current = await requestTaskRectification(task.id, rectificationTarget, rectificationReason);
+          return {
+            success: true,
+            task: null,
+            fromStatus: task.status,
+            toStatus: 'AWAITING_RECTIFICATION',
+          } as TaskCommandResult;
+        });
+        const createdRequest = createdRequestRef.current;
+        if (!transitionResult.success || !createdRequest) {
+          throw new Error(transitionResult.success ? 'Could not create rectification request.' : transitionResult.message);
+        }
+        savedRequest = createdRequest;
+        void queueRectificationNotification(task.id, createdRequest.id, 'REQUESTED');
       }
 
       if (stagedProof && savedRequest) {
@@ -1106,7 +1034,6 @@ export default function TaskDetailScreen() {
         position: 'bottom',
       });
       setRectificationSheetOpen(false);
-      await Promise.resolve(detail.refetch());
       invalidateDerivedTaskViews();
     } catch (error) {
       Alert.alert('Rectification failed', error instanceof Error ? error.message : 'Please try again.');
@@ -1123,10 +1050,25 @@ export default function TaskDetailScreen() {
         text: 'Cancel request', style: 'destructive', onPress: async () => {
           setRectificationBusy(true);
           try {
-            const cancelled = await cancelTaskRectification(rectificationRequest.id);
+            const cancelledRef: { current: Awaited<ReturnType<typeof cancelTaskRectification>> } = { current: null };
+            const transitionResult = await taskTransition.execute({
+              type: 'cancel-rectification',
+              taskId: task!.id,
+              ownerId: task!.user_id,
+              originalStatus: rectificationRequest.original_status,
+            }, async () => {
+              cancelledRef.current = await cancelTaskRectification(rectificationRequest.id);
+              return {
+                success: true,
+                task: null,
+                fromStatus: 'AWAITING_RECTIFICATION',
+                toStatus: rectificationRequest.original_status,
+              } as TaskCommandResult;
+            });
+            if (!transitionResult.success) throw new Error(transitionResult.message);
+            const cancelled = cancelledRef.current;
             if (cancelled) void queueRectificationNotification(task!.id, cancelled.id, 'CANCELLED');
             if (proof) await purgeTaskProofForFinalState(task!.id);
-            await Promise.resolve(detail.refetch());
             invalidateDerivedTaskViews();
           } catch (error) {
             Alert.alert('Could not cancel', error instanceof Error ? error.message : 'Please try again.');
@@ -1149,10 +1091,25 @@ export default function TaskDetailScreen() {
     }
     setRectificationBusy(true);
     try {
-      await decideTaskRectification(rectificationRequest.id, decision);
+      const transitionResult = await taskTransition.execute({
+        type: 'rectification-decision',
+        taskId: task.id,
+        ownerId: task.user_id,
+        voucherId: user!.id,
+        decision,
+        originalStatus: rectificationRequest.original_status,
+      }, async () => {
+        await decideTaskRectification(rectificationRequest.id, decision);
+        return {
+          success: true,
+          task: null,
+          fromStatus: 'AWAITING_RECTIFICATION',
+          toStatus: decision === 'APPROVE' ? 'RECTIFIED' : rectificationRequest.original_status,
+        } as TaskCommandResult;
+      });
+      if (!transitionResult.success) throw new Error(transitionResult.message);
       void queueRectificationNotification(task.id, rectificationRequest.id, decision === 'APPROVE' ? 'APPROVED' : 'DECLINED');
       if (proof) await purgeTaskProofForFinalState(task.id);
-      await Promise.resolve(detail.refetch());
       invalidateDerivedTaskViews();
     } catch (error) {
       Alert.alert('Decision failed', error instanceof Error ? error.message : 'Please try again.');
@@ -1225,30 +1182,10 @@ export default function TaskDetailScreen() {
 
   // ── Override ───────────────────────────────────────────────────────────────
   async function handleOverride() {
-    if (!task || isOverriding) return;
-
-    const { data: { session } } = await supabase.auth.getSession();
-    const userId = session?.user?.id;
+    if (!task) return;
+    const userId = user?.id;
     if (!userId || userId !== task.user_id) {
       Alert.alert('Not authorised', 'You can only override your own tasks.');
-      return;
-    }
-
-    const currentPeriod = new Date().toISOString().slice(0, 7);
-    const failedPeriod  = new Date(task.updated_at).toISOString().slice(0, 7);
-    if (failedPeriod !== currentPeriod) {
-      Alert.alert('Override expired', 'Override can only be applied to tasks that failed this calendar month.');
-      return;
-    }
-
-    const { count } = await supabase
-      .from('overrides')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', userId)
-      .eq('period', currentPeriod);
-
-    if ((count ?? 0) >= 1) {
-      Alert.alert('Override used', 'You have already used your one override for this month.');
       return;
     }
 
@@ -1261,84 +1198,24 @@ export default function TaskDetailScreen() {
           text: 'Override',
           style: 'destructive',
           onPress: async () => {
-            setIsOverriding(true);
-            try {
-              const now = new Date().toISOString();
-              const fromStatus = task.status;
-              const actorUserClientInstanceId = await resolveUserClientInstanceId(userId);
-
-              // 1. Insert supporting records first so the task can't be left
-              //    in SETTLED while override/ledger data is missing.
-              const [overrideRes, ledgerRes, eventRes] = await Promise.all([
-                supabase.from('overrides').insert({
-                  user_id: userId,
-                  task_id: task.id,
-                  period:  currentPeriod,
-                }),
-                supabase.from('ledger_entries').insert({
-                  user_id:     userId,
-                  task_id:     task.id,
-                  period:      currentPeriod,
-                  amount_cents: -(task.failure_cost_cents),
-                  entry_type:  'override',
-                }),
-                supabase.from('task_events').insert({
-                  task_id:     task.id,
-                  event_type:  'OVERRIDE',
-                  actor_id:    userId,
-                  actor_user_client_instance_id: actorUserClientInstanceId,
-                  from_status: fromStatus,
-                  to_status:   'SETTLED',
-                }),
-              ]);
-
-              if (overrideRes.error || ledgerRes.error || eventRes.error) {
-                const firstError = overrideRes.error ?? ledgerRes.error ?? eventRes.error;
-                Alert.alert('Override failed', firstError?.message ?? 'Could not record override.');
-                return;
-              }
-
-              // 2. Only update task status after inserts succeed
-              const { error: taskErr } = await supabase
-                .from('tasks')
-                .update({ status: 'SETTLED', updated_at: now })
-                .eq('id', task.id)
-                .eq('user_id', userId);
-
-              if (taskErr) {
-                // Best-effort rollback so we don't leave orphaned records
-                await Promise.all([
-                  supabase.from('overrides').delete().eq('task_id', task.id).eq('period', currentPeriod),
-                  supabase.from('ledger_entries').delete().eq('task_id', task.id).eq('entry_type', 'override').eq('period', currentPeriod),
-                  supabase.from('task_events').delete().eq('task_id', task.id).eq('event_type', 'OVERRIDE'),
-                ]);
-                Alert.alert('Override failed', taskErr.message);
-                return;
-              }
-
-              if (hasUploadedProof) {
-                const purgeResult = await purgeTaskProofForFinalState(task.id);
-                if (!purgeResult.success) {
-                  Alert.alert('Override applied, cleanup failed', purgeResult.error);
-                }
-              }
-
-              queryClient.setQueryData(queryKeys.taskDetail(routeTaskId), (previous: any) => previous ? {
-                ...previous,
-                task: previous.task
-                  ? {
-                      ...previous.task,
-                      status: 'SETTLED',
-                      has_proof: false,
-                      updated_at: now,
-                    }
-                  : previous.task,
-                proof: null,
-              } : previous);
-              invalidateDerivedTaskViews();
-            } finally {
-              setIsOverriding(false);
+            const result = await taskTransition.execute({
+              type: 'override',
+              taskId: task.id,
+              ownerId: task.user_id,
+            }, async () => toTaskCommandResult(await overrideTask(task.id)));
+            if (!result.success) {
+              Alert.alert('Override failed', result.message);
+              return;
             }
+
+            if (hasUploadedProof) {
+              const purgeResult = await purgeTaskProofForFinalState(task.id);
+              if (!purgeResult.success) {
+                Alert.alert('Override applied, cleanup failed', purgeResult.error);
+              }
+            }
+
+            invalidateDerivedTaskViews();
           },
         },
       ],
@@ -1347,57 +1224,31 @@ export default function TaskDetailScreen() {
 
   // ── Undo complete ──────────────────────────────────────────────────────────
   async function handleUndoComplete() {
-    if (!task || isUndoingComplete) return;
+    if (!task) return;
     if (isTaskCompletionLocked(task.status, task.deadline)) {
       Alert.alert('Deadline passed', 'Proof and completion can no longer be changed.');
       return;
     }
-    setIsUndoingComplete(true);
-    try {
-      const previousTask = task;
-      const nowIso = new Date().toISOString();
-
-      queryClient.setQueryData(queryKeys.taskDetail(routeTaskId), (previous: any) => previous ? {
-        ...previous,
-        task: previous.task
-          ? {
-              ...previous.task,
-              status: previous.task.postponed_at ? 'POSTPONED' : 'ACTIVE',
-              marked_completed_at: null,
-              voucher_response_deadline: null,
-              voucher_id: previous.task.ai_escalated_from ? AI_PROFILE_ID : previous.task.voucher_id,
-              ai_escalated_from: previous.task.ai_escalated_from ? false : previous.task.ai_escalated_from,
-              updated_at: nowIso,
-            }
-          : previous.task,
-      } : previous);
-
-      const result = await undoCompleteTask(task.id, task.status);
-      if (!result.success) {
-        queryClient.setQueryData(queryKeys.taskDetail(routeTaskId), (previous: any) => previous ? {
-          ...previous,
-          task: previous.task
-            ? {
-                ...previous.task,
-                ...previousTask,
-              }
-            : previous.task,
-        } : previous);
-        Toast.show({
-          type: 'error',
-          text1: 'Undo failed',
-          text2: result.error ?? 'Please try again.',
-          position: 'bottom',
-          bottomOffset: 84,
-          visibilityTime: 2500,
-        });
-        return;
-      }
-
-      invalidateDerivedTaskViews();
-    } finally {
-      setIsUndoingComplete(false);
+    const result = await taskTransition.execute({
+      type: 'undo-complete',
+      taskId: task.id,
+      ownerId: task.user_id,
+      restoredStatus: task.postponed_at ? 'POSTPONED' : 'ACTIVE',
+      restoredVoucherId: task.ai_escalated_from ? AI_PROFILE_ID : undefined,
+    }, async () => toTaskCommandResult(await undoCompleteTask(task.id, task.status)));
+    if (!result.success) {
+      Toast.show({
+        type: 'error',
+        text1: 'Undo failed',
+        text2: result.message,
+        position: 'bottom',
+        bottomOffset: 84,
+        visibilityTime: 2500,
+      });
+      return;
     }
+
+    invalidateDerivedTaskViews();
   }
 
   // ── Complete task ──────────────────────────────────────────────────────────
@@ -1406,30 +1257,34 @@ export default function TaskDetailScreen() {
     // the deadline against when the user pressed, not when the write lands.
     const actionAt = new Date();
 
-    if (!task || isCompleting) return;
+    if (!task) return;
 
     if (subtasks.some((subtask) => !subtask.is_completed)) {
       Alert.alert('All subtasks must be completed', 'Complete every subtask before marking this task complete.');
       return;
     }
 
-    setIsCompleting(true);
-    try {
-      const result = await completeTask(task.id, actionAt);
-      if (!result.success) {
-        if (result.errorCode === 'PROOF_REQUIRED') {
-          openTaskProofCapture();
-          return;
-        }
-        Alert.alert('Could not complete task', result.error ?? 'Unknown error');
+    const predictedStatus = task.voucher_id === user?.id
+      ? 'ACCEPTED'
+      : task.voucher_id === AI_PROFILE_ID
+        ? 'AWAITING_AI'
+        : 'AWAITING_VOUCHER';
+    const result = await taskTransition.execute({
+      type: 'complete',
+      taskId: task.id,
+      ownerId: task.user_id,
+      predictedStatus,
+    }, async () => toTaskCommandResult(await completeTask(task.id, actionAt)));
+    if (!result.success) {
+      if (result.code === 'PROOF_REQUIRED') {
+        openTaskProofCapture();
         return;
       }
-      if (result.userId) await syncLocalReminderNotificationsAsync(result.userId);
-      await Promise.resolve(detail.refetch());
-      invalidateDerivedTaskViews();
-    } finally {
-      setIsCompleting(false);
+      Alert.alert('Could not complete task', result.message);
+      return;
     }
+    if (user?.id) void syncLocalReminderNotificationsAsync(user.id);
+    invalidateDerivedTaskViews();
   }
 
   async function handleStopRepetitions() {
@@ -1532,30 +1387,31 @@ export default function TaskDetailScreen() {
       return;
     }
     setPostponePickerOpen(false);
-    setIsPostponing(true);
-    try {
-      const result = await postponeTaskDeadline(task.id, postponePickerDate.toISOString());
-      if (!result.success) {
-        if (result.error === 'Daily repeating tasks can only be postponed within the same day.') {
-          Toast.show({
-            type: 'proofError',
-            text1: "Can't postpone daily tasks to the next day",
-            position: 'bottom',
-          });
-          return;
-        }
-        Alert.alert('Could not move deadline', result.error ?? 'Unknown error');
+    const nextDeadline = postponePickerDate.toISOString();
+    const result = await taskTransition.execute({
+      type: 'postpone',
+      taskId: task.id,
+      ownerId: task.user_id,
+      deadline: nextDeadline,
+    }, async () => toTaskCommandResult(await postponeTaskDeadline(task.id, nextDeadline)));
+    if (!result.success) {
+      if (result.message === 'Daily repeating tasks can only be postponed within the same day.') {
+        Toast.show({
+          type: 'proofError',
+          text1: "Can't postpone daily tasks to the next day",
+          position: 'bottom',
+        });
         return;
       }
-      if (result.userId) void syncLocalReminderNotificationsAsync(result.userId);
-      invalidateDerivedTaskViews();
-    } finally {
-      setIsPostponing(false);
+      Alert.alert('Could not move deadline', result.message);
+      return;
     }
+    if (user?.id) void syncLocalReminderNotificationsAsync(user.id);
+    invalidateDerivedTaskViews();
   }
 
   async function handleDeletePress() {
-    if (!task || isDeleting) return;
+    if (!task) return;
     if (task.recurrence_rule_id) {
       Alert.alert('Delete unavailable', 'Recurring task instances cannot be deleted. Pause or stop the repetition instead.');
       return;
@@ -1575,23 +1431,22 @@ export default function TaskDetailScreen() {
       );
     });
     if (!confirmed) return;
-    setIsDeleting(true);
-    try {
-      const result = await deleteTask(task.id);
-      if (!result.success) {
-        Alert.alert('Could not delete task', result.error ?? 'Unknown error');
-        return;
-      }
-      if (result.userId) void syncLocalReminderNotificationsAsync(result.userId);
-      invalidateDerivedTaskViews();
-      router.back();
-    } finally {
-      setIsDeleting(false);
+    const result = await taskTransition.execute({
+      type: 'delete',
+      taskId: task.id,
+      ownerId: task.user_id,
+    }, async () => toTaskCommandResult(await deleteTask(task.id)));
+    if (!result.success) {
+      Alert.alert('Could not delete task', result.message);
+      return;
     }
+    if (user?.id) void syncLocalReminderNotificationsAsync(user.id);
+    invalidateDerivedTaskViews();
+    router.back();
   }
 
   async function handleSurrenderPress() {
-    if (!task || isDeleting) return;
+    if (!task) return;
     const recurrenceNote = task.recurrence_rule_id ? ' Future repetitions will continue.' : '';
     const confirmed = await new Promise<boolean>((resolve) => {
       Alert.alert(
@@ -1606,23 +1461,26 @@ export default function TaskDetailScreen() {
     });
     if (!confirmed) return;
 
-    setIsDeleting(true);
-    try {
-      const result = await surrenderTask(task.id);
-      if (!result.success) {
-        Alert.alert('Could not surrender task', result.error ?? 'Unknown error');
-        invalidateDerivedTaskViews();
-        return;
-      }
-      if (result.warningMessage) {
-        Toast.show({ type: 'proofError', text1: result.warningMessage, position: 'bottom' });
-      }
-      if (result.userId) void syncLocalReminderNotificationsAsync(result.userId);
+    const rawResult = { current: null as TaskMutationResult | null };
+    const result = await taskTransition.execute({
+      type: 'surrender',
+      taskId: task.id,
+      ownerId: task.user_id,
+    }, async () => {
+      rawResult.current = await surrenderTask(task.id);
+      return toTaskCommandResult(rawResult.current);
+    });
+    if (!result.success) {
+      Alert.alert('Could not surrender task', result.message);
       invalidateDerivedTaskViews();
-      router.back();
-    } finally {
-      setIsDeleting(false);
+      return;
     }
+    if (rawResult.current?.warningMessage) {
+      Toast.show({ type: 'proofError', text1: rawResult.current.warningMessage, position: 'bottom' });
+    }
+    if (user?.id) void syncLocalReminderNotificationsAsync(user.id);
+    invalidateDerivedTaskViews();
+    router.back();
   }
 
   function updateCustomReminderDatePart(dateValue: Date) {
@@ -1682,27 +1540,19 @@ export default function TaskDetailScreen() {
 
     setIsMutatingReminder(true);
     try {
-      const nowIso = new Date().toISOString();
       const reminderIso = candidate.toISOString();
-      const { data: insertedRows, error: reminderInsertError } = await supabase
-        .from('task_reminders')
-        .insert({
-          parent_task_id: task.id,
-          user_id: user.id,
-          reminder_at: reminderIso,
-          source: 'MANUAL',
-          notified_at: null,
-          created_at: nowIso,
-          updated_at: nowIso,
-        } as any)
-        .select('*');
+      const { data: insertedData, error: reminderInsertError } = await supabase.rpc('add_task_reminder', {
+        p_task_id: task.id,
+        p_reminder_at: reminderIso,
+        p_alarm_enabled: false,
+      } as any);
 
       if (reminderInsertError) {
         Alert.alert('Could not add reminder', reminderInsertError.message);
         return false;
       }
 
-      const insertedReminder = (insertedRows?.[0] ?? null) as TaskReminder | null;
+      const insertedReminder = (Array.isArray(insertedData) ? insertedData[0] : insertedData) as TaskReminder | null;
       if (insertedReminder) {
         queryClient.setQueryData(queryKeys.taskDetail(routeTaskId), (previous: any) => previous ? {
           ...previous,
@@ -1715,6 +1565,40 @@ export default function TaskDetailScreen() {
       }
       void syncLocalReminderNotificationsAsync(user.id);
       return true;
+    } finally {
+      setIsMutatingReminder(false);
+    }
+  }
+
+  async function handleToggleReminderAlarm(reminder: TaskReminder) {
+    if (!task || !isOwnTask || !isActiveOrPostponed || isMutatingReminder || !user?.id) return;
+    if (reminder.notified_at || new Date(reminder.reminder_at).getTime() <= Date.now()) return;
+
+    const nextEnabled = !reminder.alarm_enabled;
+    if (nextEnabled && !await ensureReminderAlarmAuthorizationAsync()) return;
+
+    setIsMutatingReminder(true);
+    try {
+      const { data, error } = await supabase.rpc('set_task_reminder_alarm', {
+        p_reminder_id: reminder.id,
+        p_alarm_enabled: nextEnabled,
+      } as any);
+
+      if (error) {
+        Alert.alert('Could not update alarm', error.message);
+        return;
+      }
+
+      const updatedReminder = (Array.isArray(data) ? data[0] : data) as TaskReminder | null;
+      queryClient.setQueryData(queryKeys.taskDetail(routeTaskId), (previous: any) => previous ? {
+        ...previous,
+        reminders: (previous.reminders ?? []).map((item: TaskReminder) => (
+          item.id === reminder.id
+            ? (updatedReminder ?? { ...item, alarm_enabled: nextEnabled })
+            : item
+        )),
+      } : previous);
+      void syncLocalReminderNotificationsAsync(user.id);
     } finally {
       setIsMutatingReminder(false);
     }
@@ -1760,12 +1644,9 @@ export default function TaskDetailScreen() {
 
     setIsMutatingReminder(true);
     try {
-      const { error: deleteError } = await supabase
-        .from('task_reminders')
-        .delete()
-        .eq('id', reminder.id)
-        .eq('parent_task_id', task.id)
-        .eq('user_id', user.id);
+      const { error: deleteError } = await supabase.rpc('delete_task_reminder', {
+        p_reminder_id: reminder.id,
+      } as any);
 
       if (deleteError) {
         Alert.alert('Could not remove reminder', deleteError.message);
@@ -1822,29 +1703,30 @@ export default function TaskDetailScreen() {
   // ── Allowed flags ──────────────────────────────────────────────────────────
   const s = task.status;
   const isActiveOrPostponed = s === 'ACTIVE' || s === 'POSTPONED';
-  const isMissedOrDenied = s === 'MISSED' || s === 'DENIED' || s === 'SURRENDERED';
   const isOwnTask = task.user_id === user?.id;
   const hasIncompleteSubtasks = subtasks.some((subtask) => !subtask.is_completed);
   const isAiVouched = task.voucher_id === AI_PROFILE_ID;
   const isAwaitingUserAi = isOwnTask && isAiVouched && s === 'AWAITING_USER';
   const aiResubmitCount = Number(task.resubmit_count ?? 0);
   const canResubmitAi = isAwaitingUserAi && aiResubmitCount < MAX_AI_RESUBMITS && !proofUploading;
-  const canSubmitAiReview = isAwaitingUserAi && hasUploadedProof && !isSubmittingAiReview;
-  const canEscalateAiToFriend = isAwaitingUserAi && !isEscalating;
+  const canSubmitAiReview = isAwaitingUserAi && hasUploadedProof;
+  const canEscalateAiToFriend = isAwaitingUserAi;
   const latestAiDenialReason = getLatestAiDenialReason(aiVouches, events);
 
   const canPomo          = isOwnTask && isActiveOrPostponed;
-  const canComplete      = isOwnTask && isActiveOrPostponed && subtasksLoaded && !hasIncompleteSubtasks && !isCompleting;
+  const canComplete      = isOwnTask && isActiveOrPostponed && subtasksLoaded && !hasIncompleteSubtasks;
   const completionEditingLocked = isTaskCompletionLocked(task.status, task.deadline, taskActionNowMs);
   const canProof         = isOwnTask && s !== 'AWAITING_RECTIFICATION' && (isActiveOrPostponed || (!completionEditingLocked && (s === 'AWAITING_VOUCHER' || s === 'AWAITING_AI' || s === 'MARKED_COMPLETE')));
   const canManageRepetitions = isOwnTask && !!task.recurrence_rule_id && !!recurrenceRule;
-  const canOverride      = isOwnTask && isMissedOrDenied && !isOverriding;
-  const canRequestRectification = isOwnTask && isMissedOrDenied && rectificationRequest?.state !== 'DECLINED';
-  const canUndoComplete  = isOwnTask && !completionEditingLocked && (s === 'MARKED_COMPLETE' || s === 'AWAITING_VOUCHER' || s === 'AWAITING_AI' || s === 'ACCEPTED') && !isUndoingComplete;
-  const canPostpone      = isOwnTask && s === 'ACTIVE' && !task.postponed_at && !isPostponing;
+  const authoritativeFailure = rawTask?.status === 'MISSED' || rawTask?.status === 'DENIED' || rawTask?.status === 'SURRENDERED';
+  const failureLedgerExists = detail.data?.failureLedgerExists ?? false;
+  const canOverride      = isOwnTask && authoritativeFailure && failureLedgerExists;
+  const canRequestRectification = isOwnTask && authoritativeFailure && failureLedgerExists && rectificationRequest?.state !== 'DECLINED';
+  const canUndoComplete  = isOwnTask && !completionEditingLocked && (s === 'MARKED_COMPLETE' || s === 'AWAITING_VOUCHER' || s === 'AWAITING_AI' || s === 'ACCEPTED');
+  const canPostpone      = isOwnTask && s === 'ACTIVE' && !task.postponed_at;
   const hasValidCreatedAt = Number.isFinite(new Date(task.created_at).getTime());
-  const canDelete        = isOwnTask && isActiveOrPostponed && !task.recurrence_rule_id && isTaskWithinDeleteWindow(task.created_at, taskActionNowMs) && !isDeleting;
-  const canSurrender     = isOwnTask && isActiveOrPostponed && hasValidCreatedAt && !isTaskWithinDeleteWindow(task.created_at, taskActionNowMs) && !isDeleting;
+  const canDelete        = isOwnTask && isActiveOrPostponed && !task.recurrence_rule_id && isTaskWithinDeleteWindow(task.created_at, taskActionNowMs);
+  const canSurrender     = isOwnTask && isActiveOrPostponed && hasValidCreatedAt && !isTaskWithinDeleteWindow(task.created_at, taskActionNowMs);
 
   const isSelfVouch = task.voucher_id === task.user_id;
   const isCurrentTaskPomo = activePomoSession?.task_id === task.id;
@@ -2359,7 +2241,7 @@ export default function TaskDetailScreen() {
                 <ActionBtn
                   allowed={canEscalateAiToFriend}
                   token={BTN.reminders}
-                  label={isEscalating ? 'Escalating…' : 'Escalate to Friend'}
+                  label="Escalate to Friend"
                   icon="users"
                   onPress={() => { void loadEscalationFriends(); }}
                   onDeny={() => {}}
@@ -2370,7 +2252,7 @@ export default function TaskDetailScreen() {
                 <ActionBtn
                   allowed={canSubmitAiReview}
                   token={BTN.complete}
-                  label={isSubmittingAiReview ? 'Submitting…' : 'Submit'}
+                  label="Submit"
                   icon="check"
                   onPress={() => { void handleSubmitAiReview(); }}
                   onDeny={() => {
@@ -2381,9 +2263,9 @@ export default function TaskDetailScreen() {
                   containerStyle={{ flex: 1 }}
                 />
                 <ActionBtn
-                  allowed={!isAcceptingDenial}
+                  allowed
                   token={BTN.delete}
-                  label={isAcceptingDenial ? 'Finalizing…' : 'Accept Denial'}
+                  label="Accept Denial"
                   icon="x-circle"
                   onPress={() => { void handleAcceptDenial(); }}
                   onDeny={() => {}}
@@ -2512,7 +2394,7 @@ export default function TaskDetailScreen() {
           {(canOverride || canRequestRectification) && (
             <View style={styles.pomoCameraRow}>
               {canOverride ? (
-                <ActionBtn allowed token={BTN.override} label={isOverriding ? 'Overriding…' : 'Override'} icon="zap"
+                <ActionBtn allowed token={BTN.override} label="Override" icon="zap"
                   onPress={() => { void handleOverride(); }} onDeny={() => {}} containerStyle={{ flex: 1 }} />
               ) : null}
               {canRequestRectification ? (
@@ -2527,7 +2409,7 @@ export default function TaskDetailScreen() {
             <ActionBtn
               allowed
               token={BTN.undoComplete}
-              label={isUndoingComplete ? 'Undoing…' : 'Undo completion'}
+              label="Undo completion"
               icon="rotate-ccw"
               onPress={() => { void handleUndoComplete(); }}
               onDeny={() => {}}
@@ -2544,13 +2426,8 @@ export default function TaskDetailScreen() {
                   onPress={handlePostponePress}
                   activeOpacity={0.75}
                   accessibilityLabel="Postpone"
-                  disabled={isPostponing}
                 >
-                  {isPostponing ? (
-                    <ActivityIndicator size="small" color={BTN.postpone.text} />
-                  ) : (
-                    <Feather name="alert-triangle" size={20} color={BTN.postpone.text} />
-                  )}
+                  <Feather name="alert-triangle" size={20} color={BTN.postpone.text} />
                 </TouchableOpacity>
               )}
               {canComplete && (
@@ -2558,14 +2435,9 @@ export default function TaskDetailScreen() {
                   style={[styles.actionBtn, styles.equalWidthActionBtn, { backgroundColor: BTN.complete.bg, borderColor: BTN.complete.border }]}
                   onPress={() => { void handleMarkComplete(); }}
                   activeOpacity={0.75}
-                  accessibilityLabel={isCompleting ? 'Completing task' : 'Mark complete'}
-                  disabled={isCompleting}
+                  accessibilityLabel="Mark complete"
                 >
-                  {isCompleting ? (
-                    <ActivityIndicator size="small" color={BTN.complete.text} />
-                  ) : (
-                    <Feather name="check" size={20} color={BTN.complete.text} />
-                  )}
+                  <Feather name="check" size={20} color={BTN.complete.text} />
                 </TouchableOpacity>
               )}
             </View>
@@ -2576,7 +2448,7 @@ export default function TaskDetailScreen() {
             <ActionBtn
               allowed
               token={BTN.delete}
-              label={isDeleting ? (canSurrender ? 'Surrendering…' : 'Deleting…') : (canSurrender ? 'Surrender' : 'Delete')}
+              label={canSurrender ? 'Surrender' : 'Delete'}
               icon={canSurrender ? 'x-circle' : 'trash-2'}
               onPress={() => { void (canSurrender ? handleSurrenderPress() : handleDeletePress()); }}
               onDeny={() => {}}
@@ -2640,9 +2512,18 @@ export default function TaskDetailScreen() {
                         <View key={r.id} style={styles.reminderRow}>
                           <Feather name="bell" size={13} color={BTN.reminders.text} style={{ flexShrink: 0 }} />
                           <View style={{ flex: 1 }}>
-                            <Text style={styles.reminderTime}>{formatFullDeadline(r.reminder_at)}</Text>
+                            <Text style={styles.reminderTime}>{formatReminderDateTime(r.reminder_at)}</Text>
                           </View>
                           <View style={styles.reminderRowActions}>
+                            {alarmControlsAvailable
+                              && !r.notified_at
+                              && new Date(r.reminder_at).getTime() > Date.now() ? (
+                                <ReminderAlarmButton
+                                  enabled={r.alarm_enabled}
+                                  onPress={() => { void handleToggleReminderAlarm(r); }}
+                                  disabled={isMutatingReminder}
+                                />
+                              ) : null}
                             <View style={[styles.reminderStatusPill, r.notified_at ? styles.reminderStatusSent : styles.reminderStatusScheduled]}>
                               <Text style={[styles.reminderStatusText, { color: r.notified_at ? '#FBBF24' : '#60A5FA' }]}>
                                 {r.notified_at ? 'Sent' : 'Scheduled'}
@@ -2794,7 +2675,6 @@ export default function TaskDetailScreen() {
                     style={styles.escalationRow}
                     onPress={() => { void handleEscalateToFriend(friend.id); }}
                     activeOpacity={0.8}
-                    disabled={isEscalating}
                   >
                     <Text style={styles.escalationName}>{friend.username}</Text>
                     {friend.email ? <Text style={styles.escalationEmail}>{friend.email}</Text> : null}

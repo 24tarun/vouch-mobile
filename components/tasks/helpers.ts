@@ -10,10 +10,6 @@ export function formatReminderDateTimeLabel(date: Date): string {
   return `${time} ${day}`;
 }
 
-export function formatReminderDateChip(date: Date): string {
-  return date.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: '2-digit' });
-}
-
 export function formatReminderTimeChip(date: Date): string {
   return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
 }

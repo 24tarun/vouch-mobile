@@ -104,5 +104,3 @@ const styles = StyleSheet.create({
     fontWeight: typography.semibold,
   },
 });
-
-export default ErrorBoundary;

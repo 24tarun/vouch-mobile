@@ -52,7 +52,6 @@ export default function SettingsNotificationsScreen() {
   const [oneHourReminderEnabled, setOneHourReminderEnabled] = useState(true);
   const [tenMinuteReminderEnabled, setTenMinuteReminderEnabled] = useState(true);
   const [deadlineDueReminderEnabled, setDeadlineDueReminderEnabled] = useState(true);
-  const [alarmStyleNotificationsEnabled, setAlarmStyleNotificationsEnabled] = useState(false);
   const [alarmKitAvailable, setAlarmKitAvailable] = useState(false);
   const [testingAlarm, setTestingAlarm] = useState(false);
 
@@ -71,20 +70,17 @@ export default function SettingsNotificationsScreen() {
     const nextOneHourReminder = profile.deadline_one_hour_warning_enabled ?? true;
     const nextTenMinuteReminder = profile.deadline_final_warning_enabled ?? true;
     const nextDeadlineDueReminder = profile.deadline_due_warning_enabled ?? true;
-    const nextAlarmStyleNotifications = profile.alarm_style_notifications_enabled ?? false;
 
     setNotificationSoundKey(nextNotificationSoundKey);
     setOneHourReminderEnabled(nextOneHourReminder);
     setTenMinuteReminderEnabled(nextTenMinuteReminder);
     setDeadlineDueReminderEnabled(nextDeadlineDueReminder);
-    setAlarmStyleNotificationsEnabled(nextAlarmStyleNotifications);
 
     defaultsSavedRef.current = JSON.stringify({
       notificationSoundKey: nextNotificationSoundKey,
       oneHourReminderEnabled: nextOneHourReminder,
       tenMinuteReminderEnabled: nextTenMinuteReminder,
       deadlineDueReminderEnabled: nextDeadlineDueReminder,
-      alarmStyleNotificationsEnabled: nextAlarmStyleNotifications,
     });
 
     setNotificationsError(null);
@@ -124,14 +120,12 @@ export default function SettingsNotificationsScreen() {
         oneHourReminderEnabled,
         tenMinuteReminderEnabled,
         deadlineDueReminderEnabled,
-        alarmStyleNotificationsEnabled,
       }),
     [
       notificationSoundKey,
       oneHourReminderEnabled,
       tenMinuteReminderEnabled,
       deadlineDueReminderEnabled,
-      alarmStyleNotificationsEnabled,
     ],
   );
 
@@ -163,7 +157,7 @@ export default function SettingsNotificationsScreen() {
         return;
       }
 
-      await AlarmKit.scheduleTenMinuteAlarmAsync({
+      await AlarmKit.scheduleReminderAlarmAsync({
         reminderId: `vouch-alarm-demo-${Date.now()}`,
         taskId: '',
         taskTitle: 'Vouch alarm demo',
@@ -239,7 +233,6 @@ export default function SettingsNotificationsScreen() {
         deadline_one_hour_warning_enabled: oneHourReminderEnabled,
         deadline_final_warning_enabled: tenMinuteReminderEnabled,
         deadline_due_warning_enabled: deadlineDueReminderEnabled,
-        alarm_style_notifications_enabled: alarmStyleNotificationsEnabled,
       } : current);
 
       const { error } = await supabase
@@ -249,7 +242,6 @@ export default function SettingsNotificationsScreen() {
           deadline_one_hour_warning_enabled: oneHourReminderEnabled,
           deadline_final_warning_enabled: tenMinuteReminderEnabled,
           deadline_due_warning_enabled: deadlineDueReminderEnabled,
-          alarm_style_notifications_enabled: alarmStyleNotificationsEnabled,
         })
         .eq('id', user.id);
 
@@ -277,7 +269,6 @@ export default function SettingsNotificationsScreen() {
     oneHourReminderEnabled,
     tenMinuteReminderEnabled,
     deadlineDueReminderEnabled,
-    alarmStyleNotificationsEnabled,
     defaultsSnapshot,
     queryClient,
   ]);
@@ -370,27 +361,7 @@ export default function SettingsNotificationsScreen() {
                 </View>
               </View>
 
-              <View style={[styles.toggleRow, !alarmKitAvailable && { opacity: 0.4 }]}>
-                <View style={styles.toggleTextWrap}>
-                  <Text style={styles.toggleTitle}>Alarm style notifications</Text>
-                  {!alarmKitAvailable && (
-                    <Text style={styles.toggleSub}>
-                      {Platform.OS === 'ios' ? 'Requires iOS 26 or later' : 'Coming soon on Android'}
-                    </Text>
-                  )}
-                </View>
-                <View style={styles.toggleSwitchWrap}>
-                  <Switch
-                    value={alarmStyleNotificationsEnabled}
-                    onValueChange={setAlarmStyleNotificationsEnabled}
-                    disabled={!alarmKitAvailable}
-                    trackColor={{ false: colors.borderStrong, true: colors.accentCyan }}
-                    thumbColor={colors.text}
-                  />
-                </View>
-              </View>
-
-              {alarmStyleNotificationsEnabled && alarmKitAvailable ? (
+              {alarmKitAvailable ? (
                 <View style={styles.alarmTestRow}>
                   <View style={styles.toggleTextWrap}>
                     <Text style={styles.toggleTitle}>Test alarm</Text>

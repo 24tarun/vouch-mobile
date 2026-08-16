@@ -36,9 +36,12 @@ import { queryKeys } from '@/lib/query/keys';
 import { sendProofRequestedPushNotificationAsync } from '@/lib/notifications';
 import { purgeTaskProofForFinalState, queueRectificationNotification } from '@/lib/task-proof-upload';
 import { VOUCHER_ACTIONABLE_STATUSES, VOUCHER_ACTIVE_VIEW_STATUSES } from '@/lib/constants/task-status';
-import { useFriendQueue, type VoucherTaskRow } from '@/lib/hooks/useFriendQueue';
+import { useFriendQueue, type RectificationVoucherRow, type VoucherTaskRow } from '@/lib/hooks/useFriendQueue';
 import type { TaskDetailData } from '@/lib/hooks/useTaskDetail';
 import { decideTaskRectification, requestRectificationProof } from '@/lib/rectification';
+import { decideVoucherTask, type TaskMutationResult } from '@/lib/tasks/task-actions';
+import { useTaskTransitionExecutor } from '@/lib/tasks/useTaskTransitionExecutor';
+import type { TaskCommandResult } from '@/lib/tasks/task-transition-cache';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -53,6 +56,22 @@ const DECK_TRANSITION_ANIMATION = {
 
 function scheduleDeckLayoutAnimation() {
   LayoutAnimation.configureNext(DECK_TRANSITION_ANIMATION);
+}
+
+function toTaskCommandResult(result: TaskMutationResult): TaskCommandResult {
+  return result.success
+    ? {
+        success: true,
+        task: result.task ?? null,
+        deletedTaskId: result.deletedTaskId,
+        fromStatus: result.fromStatus ?? 'AWAITING_VOUCHER',
+        toStatus: result.toStatus ?? null,
+      }
+    : {
+        success: false,
+        code: result.errorCode ?? 'STALE_STATUS',
+        message: result.error ?? 'Could not update task.',
+      };
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -566,6 +585,7 @@ export default function FriendsScreen() {
   const styles = useMemo(() => makeStyles(colors, isDark), [colors, isDark]);
   const router = useRouter();
   const queryClient = useQueryClient();
+  const taskTransition = useTaskTransitionExecutor();
   const { user } = useAuth();
   const { width: screenWidth } = useWindowDimensions();
   const friendQueue = useFriendQueue(user?.id);
@@ -620,7 +640,7 @@ export default function FriendsScreen() {
     }, [refetchQueue, refetchRectifications]),
   );
 
-  async function handleRectificationDecision(requestId: string, taskId: string, decision: 'APPROVE' | 'DECLINE') {
+  async function handleRectificationDecision(request: RectificationVoucherRow, decision: 'APPROVE' | 'DECLINE') {
     if (decision === 'DECLINE') {
       const confirmed = await new Promise<boolean>((resolve) => Alert.alert(
         'Decline rectification?', 'This decision is final for this task.',
@@ -629,9 +649,25 @@ export default function FriendsScreen() {
       if (!confirmed) return;
     }
     try {
-      await decideTaskRectification(requestId, decision);
-      void queueRectificationNotification(taskId, requestId, decision === 'APPROVE' ? 'APPROVED' : 'DECLINED');
-      await purgeTaskProofForFinalState(taskId);
+      const result = await taskTransition.execute({
+        type: 'rectification-decision',
+        taskId: request.task_id,
+        ownerId: request.owner_id,
+        voucherId: user!.id,
+        decision,
+        originalStatus: request.original_status,
+      }, async () => {
+        await decideTaskRectification(request.id, decision);
+        return {
+          success: true,
+          task: null,
+          fromStatus: 'AWAITING_RECTIFICATION',
+          toStatus: decision === 'APPROVE' ? 'RECTIFIED' : request.original_status,
+        } as TaskCommandResult;
+      });
+      if (!result.success) throw new Error(result.message);
+      void queueRectificationNotification(request.task_id, request.id, decision === 'APPROVE' ? 'APPROVED' : 'DECLINED');
+      await purgeTaskProofForFinalState(request.task_id);
       friendQueue.refetchRectifications();
     } catch (decisionError) {
       Alert.alert('Decision failed', decisionError instanceof Error ? decisionError.message : 'Please try again.');
@@ -695,48 +731,23 @@ export default function FriendsScreen() {
   }
 
   async function handleAccept(task: VoucherTaskRow) {
-    if (!user) return;
+    if (!user || !task.user?.id) return;
     updateInFlight(task.id, 'accept');
-    const nextUpdatedAt = new Date().toISOString();
-    const queueKey = queryKeys.friendQueue(user.id);
-    const detailKey = queryKeys.taskDetail(task.id);
-    const prevQueue = queryClient.getQueryData<VoucherTaskRow[]>(queueKey);
-    const prevDetail = queryClient.getQueryData<TaskDetailData>(detailKey);
-
     scheduleDeckLayoutAnimation();
     markTaskResolved(task.id);
-    patchFriendQueue((c) => c.filter((t) => t.id !== task.id));
-    patchTaskDetail(task.id, (c) => ({
-      ...c,
-      task: c.task ? { ...c.task, status: 'ACCEPTED', has_proof: false, proof_request_open: false, proof_requested_at: null, proof_requested_by: null, updated_at: nextUpdatedAt } : c.task,
-      proof: null,
-    }));
-
     try {
-      const instanceId = await resolveUserClientInstanceId(user.id);
-      const { data: rows, error: updateError } = await supabase
-        .from('tasks')
-        .update({ status: 'ACCEPTED', proof_request_open: false, proof_requested_at: null, proof_requested_by: null, updated_at: nextUpdatedAt })
-        .eq('id', task.id).eq('voucher_id', user.id).in('status', VOUCHER_ACTIONABLE_STATUSES)
-        .select('id');
-
-      if (updateError) {
-        if (prevQueue) queryClient.setQueryData(queueKey, prevQueue);
-        if (prevDetail) queryClient.setQueryData(detailKey, prevDetail);
-        Alert.alert('Could not accept task', updateError.message); return;
+      const result = await taskTransition.execute({
+        type: 'voucher-decision',
+        taskId: task.id,
+        ownerId: task.user.id,
+        voucherId: user.id,
+        decision: 'ACCEPT',
+      }, async () => toTaskCommandResult(await decideVoucherTask(task.id, 'ACCEPT')));
+      if (!result.success) {
+        setResolvedTaskIds((prev) => prev.filter((id) => id !== task.id));
+        Alert.alert('Could not accept task', result.message);
+        return;
       }
-      if (!rows || rows.length === 0) {
-        if (prevQueue) queryClient.setQueryData(queueKey, prevQueue);
-        if (prevDetail) queryClient.setQueryData(detailKey, prevDetail);
-        Alert.alert('Task changed', 'This task is no longer waiting for your review.');
-        await Promise.resolve(friendQueue.refetchQueue()); return;
-      }
-
-      const { error: eventError } = await supabase.from('task_events').insert({
-        task_id: task.id, event_type: 'VOUCHER_ACCEPT', actor_id: user.id,
-        actor_user_client_instance_id: instanceId, from_status: task.status, to_status: 'ACCEPTED',
-      });
-      if (eventError) Toast.show({ type: 'proofError', text1: 'Task accepted, but event logging failed.', position: 'bottom' });
 
       if (task.has_proof) {
         const purge = await purgeTaskProofForFinalState(task.id);
@@ -748,48 +759,23 @@ export default function FriendsScreen() {
   }
 
   async function handleDeny(task: VoucherTaskRow) {
-    if (!user) return;
+    if (!user || !task.user?.id) return;
     updateInFlight(task.id, 'deny');
-    const nextUpdatedAt = new Date().toISOString();
-    const queueKey = queryKeys.friendQueue(user.id);
-    const detailKey = queryKeys.taskDetail(task.id);
-    const prevQueue = queryClient.getQueryData<VoucherTaskRow[]>(queueKey);
-    const prevDetail = queryClient.getQueryData<TaskDetailData>(detailKey);
-
     scheduleDeckLayoutAnimation();
     markTaskResolved(task.id);
-    patchFriendQueue((c) => c.filter((t) => t.id !== task.id));
-    patchTaskDetail(task.id, (c) => ({
-      ...c,
-      task: c.task ? { ...c.task, status: 'DENIED', has_proof: false, proof_request_open: false, proof_requested_at: null, proof_requested_by: null, updated_at: nextUpdatedAt } : c.task,
-      proof: null,
-    }));
-
     try {
-      const instanceId = await resolveUserClientInstanceId(user.id);
-      const { data: rows, error: updateError } = await supabase
-        .from('tasks')
-        .update({ status: 'DENIED', proof_request_open: false, proof_requested_at: null, proof_requested_by: null, updated_at: nextUpdatedAt })
-        .eq('id', task.id).eq('voucher_id', user.id).in('status', VOUCHER_ACTIONABLE_STATUSES)
-        .select('id');
-
-      if (updateError) {
-        if (prevQueue) queryClient.setQueryData(queueKey, prevQueue);
-        if (prevDetail) queryClient.setQueryData(detailKey, prevDetail);
-        Alert.alert('Could not deny task', updateError.message); return;
+      const result = await taskTransition.execute({
+        type: 'voucher-decision',
+        taskId: task.id,
+        ownerId: task.user.id,
+        voucherId: user.id,
+        decision: 'DENY',
+      }, async () => toTaskCommandResult(await decideVoucherTask(task.id, 'DENY')));
+      if (!result.success) {
+        setResolvedTaskIds((prev) => prev.filter((id) => id !== task.id));
+        Alert.alert('Could not deny task', result.message);
+        return;
       }
-      if (!rows || rows.length === 0) {
-        if (prevQueue) queryClient.setQueryData(queueKey, prevQueue);
-        if (prevDetail) queryClient.setQueryData(detailKey, prevDetail);
-        Alert.alert('Task changed', 'This task is no longer waiting for your review.');
-        await Promise.resolve(friendQueue.refetchQueue()); return;
-      }
-
-      const { error: eventError } = await supabase.from('task_events').insert({
-        task_id: task.id, event_type: 'VOUCHER_DENY', actor_id: user.id,
-        actor_user_client_instance_id: instanceId, from_status: task.status, to_status: 'DENIED',
-      });
-      if (eventError) Toast.show({ type: 'proofError', text1: 'Task denied, but event logging failed.', position: 'bottom' });
 
       if (task.has_proof) {
         const purge = await purgeTaskProofForFinalState(task.id);
@@ -941,7 +927,7 @@ export default function FriendsScreen() {
                     )}
                     <View style={styles.rectificationReviewActions}>
                       <TouchableOpacity style={[styles.rectificationReviewButton, styles.rectificationDeclineButton]}
-                        onPress={(event) => { event.stopPropagation(); void handleRectificationDecision(request.id, request.task_id, 'DECLINE'); }}>
+                        onPress={(event) => { event.stopPropagation(); void handleRectificationDecision(request, 'DECLINE'); }}>
                         <Text style={styles.rectificationDeclineText}>Decline</Text>
                       </TouchableOpacity>
                       <TouchableOpacity style={[styles.rectificationReviewButton, styles.rectificationProofButton]}
@@ -949,7 +935,7 @@ export default function FriendsScreen() {
                         <Text style={styles.rectificationProofText}>Ask for proof</Text>
                       </TouchableOpacity>
                       <TouchableOpacity style={[styles.rectificationReviewButton, styles.rectificationApproveButton]}
-                        onPress={(event) => { event.stopPropagation(); void handleRectificationDecision(request.id, request.task_id, 'APPROVE'); }}>
+                        onPress={(event) => { event.stopPropagation(); void handleRectificationDecision(request, 'APPROVE'); }}>
                         <Text style={styles.rectificationApproveText}>Rectify</Text>
                       </TouchableOpacity>
                     </View>

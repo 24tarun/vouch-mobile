@@ -4,8 +4,8 @@ export const MAX_TASK_PROOF_IMAGE_BYTES = 4 * BYTES_PER_MIB;
 export const MAX_TASK_PROOF_VIDEO_BYTES = 30 * BYTES_PER_MIB;
 
 // Leave a little headroom for encoder/container variance while staying close to the cap.
-export const TARGET_TASK_PROOF_IMAGE_BYTES = Math.floor(3.9 * BYTES_PER_MIB);
-export const TARGET_TASK_PROOF_VIDEO_BYTES = Math.floor(29.5 * BYTES_PER_MIB);
+const TARGET_TASK_PROOF_IMAGE_BYTES = Math.floor(3.9 * BYTES_PER_MIB);
+const TARGET_TASK_PROOF_VIDEO_BYTES = Math.floor(29.5 * BYTES_PER_MIB);
 
 const VIDEO_AUDIO_ALLOWANCE_BITS_PER_SECOND = 160_000;
 const MIN_VIDEO_BITRATE_BITS_PER_SECOND = 300_000;

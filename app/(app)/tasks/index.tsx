@@ -20,7 +20,6 @@ import { ReputationBar } from '@/components/ReputationBar';
 import { TaskBottomActions } from '@/components/tasks/TaskBottomActions';
 import { TaskContent } from '@/components/tasks/TaskContent';
 import { ProofCaptureModal } from '@/components/tasks/ProofCaptureModal';
-import { OPTIMISTIC_COMPLETION_TIMEOUT_MS } from '@/lib/constants/timings';
 import { useTaskCreatorHandle } from '@/lib/taskCreatorState';
 import { useFriends } from '@/lib/hooks/useFriends';
 import { useTasks } from '@/lib/hooks/useTasks';
@@ -29,7 +28,10 @@ import { useGoogleCalendarConnection } from '@/hooks/useGoogleCalendarConnection
 import { useAuth } from '@/hooks/useAuth';
 import { useReputationScore } from '@/lib/hooks/useReputationScore';
 import { queryKeys } from '@/lib/query/keys';
-import { completeTask, uploadTaskProof } from '@/lib/tasks/task-actions';
+import { completeTask, uploadTaskProof, type TaskMutationResult } from '@/lib/tasks/task-actions';
+import { useTaskTransitionExecutor } from '@/lib/tasks/useTaskTransitionExecutor';
+import type { TaskCommandResult } from '@/lib/tasks/task-transition-cache';
+import { AI_PROFILE_ID } from '@/lib/constants/ai-profile';
 import { syncLocalReminderNotificationsAsync } from '@/lib/notifications';
 import { TasksScreenCreatorOverlay } from '@/components/tasks/TasksScreenCreatorOverlay';
 import { TasksScreenPostponeOverlay } from '@/components/tasks/TasksScreenPostponeOverlay';
@@ -58,6 +60,22 @@ interface TaskListsCache {
   hasMorePast: boolean;
 }
 
+function toTaskCommandResult(result: TaskMutationResult): TaskCommandResult {
+  return result.success
+    ? {
+        success: true,
+        task: result.task ?? null,
+        deletedTaskId: result.deletedTaskId,
+        fromStatus: result.fromStatus ?? 'ACTIVE',
+        toStatus: result.toStatus ?? null,
+      }
+    : {
+        success: false,
+        code: result.errorCode ?? 'STALE_STATUS',
+        message: result.error ?? 'Could not update task.',
+      };
+}
+
 export default function TasksScreen() {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
@@ -68,6 +86,7 @@ export default function TasksScreen() {
   const defaultTaskDeadlineTime = authProfile?.default_task_deadline_time ?? '23:00';
   const defaultGoogleEventColorId = googleCalendarConnection?.defaultEventColorId ?? '9';
   const queryClient = useQueryClient();
+  const taskTransition = useTaskTransitionExecutor();
   const taskDetailPrefetcherRef = useRef<ReturnType<typeof createTaskDetailPrefetcher> | null>(null);
   if (!taskDetailPrefetcherRef.current) {
     taskDetailPrefetcherRef.current = createTaskDetailPrefetcher(queryClient, 2);
@@ -104,7 +123,6 @@ export default function TasksScreen() {
     });
   }
   const [optimisticTasks, setOptimisticTasks] = useState<TaskRowData[]>([]);
-  const [optimisticallyCompletingTaskIds, setOptimisticallyCompletingTaskIds] = useState<string[]>([]);
   const [proofTargetTask, setProofTargetTask] = useState<TaskRowData | null>(null);
   const [postponeTargetTask, setPostponeTargetTask] = useState<TaskRowData | null>(null);
   const { height: screenHeight, width: screenWidth } = useWindowDimensions();
@@ -188,10 +206,8 @@ export default function TasksScreen() {
       const deadlineMs = Date.parse(task.deadline);
       return Number.isNaN(deadlineMs) || deadlineMs < futureBoundaryMs;
     });
-    return [...optimisticDueSoon, ...dueSoonTasks].filter(
-      (task) => !optimisticallyCompletingTaskIds.includes(task.id),
-    );
-  }, [dueSoonTasks, optimisticTasks, optimisticallyCompletingTaskIds]);
+    return [...optimisticDueSoon, ...dueSoonTasks];
+  }, [dueSoonTasks, optimisticTasks]);
 
   const mergedFutureTasks = useMemo(() => {
     const existingIds = new Set(futureTasks.map((task) => task.id));
@@ -201,10 +217,8 @@ export default function TasksScreen() {
       const deadlineMs = Date.parse(task.deadline);
       return !Number.isNaN(deadlineMs) && deadlineMs >= futureBoundaryMs;
     });
-    return [...optimisticFuture, ...futureTasks].filter(
-      (task) => !optimisticallyCompletingTaskIds.includes(task.id),
-    );
-  }, [futureTasks, optimisticTasks, optimisticallyCompletingTaskIds]);
+    return [...optimisticFuture, ...futureTasks];
+  }, [futureTasks, optimisticTasks]);
 
   useEffect(() => {
     if (optimisticTasks.length === 0) return;
@@ -214,17 +228,6 @@ export default function TasksScreen() {
       return next.length === prev.length ? prev : next;
     });
   }, [dueSoonTasks, futureTasks, optimisticTasks.length]);
-
-  useEffect(() => {
-    if (optimisticallyCompletingTaskIds.length === 0) return;
-    const idsAtSchedule = optimisticallyCompletingTaskIds;
-    const timeout = setTimeout(() => {
-      setOptimisticallyCompletingTaskIds((prev) =>
-        prev.filter((id) => !idsAtSchedule.includes(id)),
-      );
-    }, OPTIMISTIC_COMPLETION_TIMEOUT_MS);
-    return () => clearTimeout(timeout);
-  }, [optimisticallyCompletingTaskIds]);
 
   const handleProofPickedRef = useRef<(taskId: string, asset: ImagePickerAsset) => Promise<void>>(undefined);
   handleProofPickedRef.current = async (taskId: string, asset: ImagePickerAsset) => {
@@ -299,8 +302,6 @@ export default function TasksScreen() {
       return;
     }
 
-    if (optimisticallyCompletingTaskIds.includes(taskId)) return;
-
     const taskListKey = queryKeys.taskLists(user?.id, sortMode);
     const cachedLists = queryClient.getQueryData<TaskListsCache>(taskListKey);
     const allCached = [
@@ -321,42 +322,32 @@ export default function TasksScreen() {
       return;
     }
 
-    setOptimisticallyCompletingTaskIds((prev) => (prev.includes(taskId) ? prev : [...prev, taskId]));
     setOptimisticTasks((prev) => prev.filter((task) => task.id !== taskId));
-
-    queryClient.setQueryData<TaskListsCache>(taskListKey, (current) => {
-      if (!current) return current;
-      return {
-        ...current,
-        dueSoonTasks: current.dueSoonTasks.filter((task) => task.id !== taskId),
-        futureTasks: current.futureTasks.filter((task) => task.id !== taskId),
-        pastTasks: current.pastTasks.filter((task) => task.id !== taskId),
-      };
-    });
-
     setConfettiBurstCount((prev) => prev + 1);
 
-    const result = await completeTask(taskId, actionAt);
+    if (!task || !user?.id || !task.voucher_id) {
+      Alert.alert('Could not complete task', 'Task data is still loading. Please try again.');
+      return;
+    }
+    const predictedStatus = task.voucher_id === user.id
+      ? 'ACCEPTED'
+      : task.voucher_id === AI_PROFILE_ID
+        ? 'AWAITING_AI'
+        : 'AWAITING_VOUCHER';
+    const result = await taskTransition.execute({
+      type: 'complete',
+      taskId,
+      ownerId: task.user_id ?? user.id,
+      predictedStatus,
+    }, async () => toTaskCommandResult(await completeTask(taskId, actionAt)));
     if (!result.success) {
-      setOptimisticallyCompletingTaskIds((prev) => prev.filter((id) => id !== taskId));
-      if (task) {
-        queryClient.setQueryData<TaskListsCache>(taskListKey, (current) => {
-          if (!current) return current;
-          const alreadyPresent = current.dueSoonTasks.some((t) => t.id === taskId)
-            || current.futureTasks.some((t) => t.id === taskId)
-            || current.pastTasks.some((t) => t.id === taskId);
-          if (alreadyPresent) return current;
-          return { ...current, dueSoonTasks: [task, ...current.dueSoonTasks] };
-        });
-      }
       refetchTasks();
-      Alert.alert('Could not complete task', result.error ?? 'Unknown error');
+      Alert.alert('Could not complete task', result.message);
       return;
     }
 
-    void queryClient.invalidateQueries({ queryKey: queryKeys.taskDetail(taskId) });
     refetchTasks();
-    if (result.userId) await syncLocalReminderNotificationsAsync(result.userId);
+    await syncLocalReminderNotificationsAsync(user.id);
   };
   const handleCompleteTask = useCallback((taskId: string) => {
     return handleCompleteTaskRef.current!(taskId);
@@ -365,8 +356,7 @@ export default function TasksScreen() {
   const handleCompletionIntent = useCallback((task: TaskRowData): TaskCompletionIntentResult => {
     const decision = getTaskCompletionDecision(
       task,
-      optimisticallyCompletingTaskIds.includes(task.id)
-        || proofQueueSnapshot.pendingTaskIds.includes(task.id),
+      proofQueueSnapshot.pendingTaskIds.includes(task.id),
     );
 
     if (decision.result === 'blocked' && decision.reason === 'optimistic') {
@@ -393,7 +383,7 @@ export default function TasksScreen() {
 
     void handleCompleteTask(task.id);
     return 'accepted';
-  }, [handleCompleteTask, optimisticallyCompletingTaskIds, proofQueueSnapshot.pendingTaskIds]);
+  }, [handleCompleteTask, proofQueueSnapshot.pendingTaskIds]);
 
   const handlePrefetchTask = useCallback((taskId: string) => {
     if (isOptimisticTaskId(taskId)) return;
@@ -438,10 +428,7 @@ export default function TasksScreen() {
     </View>
   ) : null;
 
-  const completionTaskIds = useMemo(() => Array.from(new Set([
-    ...optimisticallyCompletingTaskIds,
-    ...proofQueueSnapshot.pendingTaskIds,
-  ])), [optimisticallyCompletingTaskIds, proofQueueSnapshot.pendingTaskIds]);
+  const completionTaskIds = proofQueueSnapshot.pendingTaskIds;
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);

@@ -1,5 +1,5 @@
 import * as Notifications from 'expo-notifications';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as AlarmKit from 'alarm-kit';
@@ -22,7 +22,6 @@ const LOCAL_REMINDER_SOUND_KEY = 'vouch_local_reminder_sound_key_v1';
 const REMOTE_REMINDER_DELIVERY_ACK_KEY = 'vouch_remote_reminder_delivery_acks_v1';
 const LOCAL_REMINDER_CLAIM_SIGNATURE_KEY = 'vouch_local_reminder_claim_signature_v1';
 const ACTIVE_TASK_STATUSES = new Set(['ACTIVE', 'POSTPONED']);
-const DEFAULT_DEADLINE_10M_REMINDER_SOURCE = 'DEFAULT_DEADLINE_10M';
 const DEFAULT_DEADLINE_DUE_REMINDER_SOURCE = 'DEFAULT_DEADLINE_DUE';
 const REMOTE_REMINDER_ACK_TTL_MS = 24 * 60 * 60 * 1000;
 const REMOTE_REMINDER_DELIVERY_TASK = 'vouch-remote-reminder-delivery';
@@ -42,6 +41,7 @@ type ReminderRow = {
   parent_task_id: string;
   reminder_at: string;
   source: string | null;
+  alarm_enabled: boolean;
   notified_at: string | null;
 };
 
@@ -522,7 +522,7 @@ async function cancelLocalReminderBackupsAsync(localBackupKeys: string[]): Promi
     const nativeAlarmId = alarmKitMap[key];
     if (nativeAlarmId) {
       try {
-        await AlarmKit.cancelTenMinuteAlarmAsync({ nativeAlarmId });
+          await AlarmKit.cancelReminderAlarmAsync({ nativeAlarmId });
       } catch {
         // Alarm may already be delivered, canceled, or unavailable on this OS.
       }
@@ -539,10 +539,6 @@ async function cancelLocalReminderBackupsAsync(localBackupKeys: string[]): Promi
     writeLocalReminderFingerprintMapAsync(fingerprintMap),
   ]);
   return canceled;
-}
-
-export async function cancelLocalReminderBackupAsync(localBackupKey: string): Promise<boolean> {
-  return cancelLocalReminderBackupsAsync([localBackupKey]);
 }
 
 /**
@@ -696,6 +692,12 @@ function getReminderScheduleKey(group: ReminderGroup): string {
     : group.key;
 }
 
+type ReminderDeliveryChannel = 'expo' | 'alarm';
+
+function getReminderPersistenceKey(group: ReminderGroup, channel: ReminderDeliveryChannel): string {
+  return `${channel}|${getReminderScheduleKey(group)}`;
+}
+
 function getReminderGroupFingerprint(group: ReminderGroup): string {
   return JSON.stringify({
     source: group.source ?? 'MANUAL',
@@ -704,6 +706,7 @@ function getReminderGroupFingerprint(group: ReminderGroup): string {
         id: reminder.id,
         taskId: reminder.parent_task_id,
         reminderAt: reminder.reminder_at,
+        alarmEnabled: reminder.alarm_enabled,
       }))
       .sort((left, right) => left.id.localeCompare(right.id)),
   });
@@ -899,7 +902,7 @@ export async function clearLocalReminderNotificationsAsync(): Promise<void> {
     }
     for (const nativeAlarmId of Object.values(alarmKitMap)) {
       try {
-        await AlarmKit.cancelTenMinuteAlarmAsync({ nativeAlarmId });
+          await AlarmKit.cancelReminderAlarmAsync({ nativeAlarmId });
       } catch {
         // Alarm may already be delivered, canceled, or unavailable on this OS.
       }
@@ -948,7 +951,7 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
 
     const { data: reminders, error: remindersError } = await supabase
       .from('task_reminders')
-      .select('id, parent_task_id, reminder_at, source, notified_at')
+      .select('id, parent_task_id, reminder_at, source, alarm_enabled, notified_at')
       .eq('user_id', userId)
       .gt('reminder_at', nowIso)
       .order('reminder_at', { ascending: true });
@@ -960,16 +963,10 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
 
     const { data: profileRow } = await supabase
       .from('profiles')
-      .select('alarm_style_notifications_enabled, deadline_due_warning_enabled')
+      .select('deadline_due_warning_enabled')
       .eq('id', userId)
       .maybeSingle();
-    const alarmStyleEnabled = (profileRow as {
-      alarm_style_notifications_enabled?: boolean;
-      deadline_due_warning_enabled?: boolean;
-    } | null)
-      ?.alarm_style_notifications_enabled ?? false;
     const deadlineDueWarningEnabled = (profileRow as {
-      alarm_style_notifications_enabled?: boolean;
       deadline_due_warning_enabled?: boolean;
     } | null)
       ?.deadline_due_warning_enabled ?? true;
@@ -1022,10 +1019,10 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
       return Number.isFinite(reminderAt) && reminderAt > nowMs && tasksById.has(row.parent_task_id);
     });
 
-    const shouldUseIOSAlarmKit = (source: string | null) =>
-      alarmStyleEnabled && Platform.OS === 'ios' && source === DEFAULT_DEADLINE_10M_REMINDER_SOURCE;
+    const shouldUseIOSAlarmKit = (row: ReminderRow) =>
+      row.alarm_enabled && Platform.OS === 'ios';
 
-    const hasIOSAlarmKitCandidate = validReminders.some((row) => shouldUseIOSAlarmKit(row.source));
+    const hasIOSAlarmKitCandidate = validReminders.some(shouldUseIOSAlarmKit);
     const alarmKitAvailable = hasIOSAlarmKitCandidate
       ? await AlarmKit.isAlarmKitAvailableAsync().catch((err) => {
           console.warn('[notifications] failed to check AlarmKit availability:', err);
@@ -1040,18 +1037,6 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
         return 'unavailable' as const;
       });
 
-      // Only ask while the app is actually on screen. AlarmKit authorization is
-      // one-shot: if the request lands when iOS cannot present the prompt, it
-      // resolves to denied and never asks again. This sync runs from realtime
-      // events and from the background push handler, so most invocations are
-      // the wrong moment to spend that single chance.
-      if (alarmKitAuthorizationStatus === 'not_determined' && AppState.currentState === 'active') {
-        alarmKitAuthorizationStatus = await AlarmKit.requestAlarmAuthorizationAsync().catch((err) => {
-          console.warn('[notifications] failed to request AlarmKit authorization:', err);
-          return 'denied' as const;
-        });
-      }
-
       if (alarmKitAuthorizationStatus !== 'authorized') {
         console.warn('[notifications] falling back to standard notifications because AlarmKit is not authorized:', {
           userId,
@@ -1062,20 +1047,21 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
 
     const canScheduleAlarmKit = alarmKitAvailable && alarmKitAuthorizationStatus === 'authorized';
     const candidateExpoReminderRows = validReminders.filter((row) => {
-      if (!shouldUseIOSAlarmKit(row.source)) return true;
+      if (!shouldUseIOSAlarmKit(row)) return true;
       // Hand the reminder to Expo unless AlarmKit will genuinely take it.
       // Keying this on availability alone dropped the ten-minute reminder from
       // both channels on any iOS 26 device that had not authorized alarms.
       return !canScheduleAlarmKit;
     });
     const alarmKitReminderRows = validReminders.filter((row) =>
-      shouldUseIOSAlarmKit(row.source) && canScheduleAlarmKit
+      shouldUseIOSAlarmKit(row) && canScheduleAlarmKit
     );
-    const alarmKitFallbackCount = validReminders.filter((row) =>
-      shouldUseIOSAlarmKit(row.source) && alarmKitAvailable && !canScheduleAlarmKit
+    let alarmKitFallbackCount = validReminders.filter((row) =>
+      shouldUseIOSAlarmKit(row) && !canScheduleAlarmKit
     ).length;
 
-    const canScheduleExpoNotifications = candidateExpoReminderRows.length === 0
+    const mayNeedExpoNotifications = candidateExpoReminderRows.length > 0 || alarmKitReminderRows.length > 0;
+    const canScheduleExpoNotifications = !mayNeedExpoNotifications
       || await hasGrantedNotificationPermissionAsync();
     const expoReminderRows = canScheduleExpoNotifications ? candidateExpoReminderRows : [];
 
@@ -1086,7 +1072,7 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
       });
     }
 
-    const notificationSoundKey = expoReminderRows.length > 0
+    const notificationSoundKey = mayNeedExpoNotifications && canScheduleExpoNotifications
       ? await getNotificationSoundKeyForUserAsync(userId)
       : 'default';
     const lastScheduledSoundKey = await readLocalReminderSoundKeyAsync();
@@ -1097,11 +1083,17 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
       groupReminderRows(expoReminderRows).filter(isUnacknowledgedGroup),
     );
     const alarmKitReminderGroups = groupReminderRows(alarmKitReminderRows).filter(isUnacknowledgedGroup);
-    const desiredExpoScheduleKeys = new Set(expoReminderGroups.map(getReminderScheduleKey));
-    const desiredAlarmKitScheduleKeys = new Set(alarmKitReminderGroups.map(getReminderScheduleKey));
+    const desiredExpoScheduleKeys = new Set(
+      expoReminderGroups.map((group) => getReminderPersistenceKey(group, 'expo')),
+    );
+    const desiredAlarmKitScheduleKeys = new Set(
+      alarmKitReminderGroups.map((group) => getReminderPersistenceKey(group, 'alarm')),
+    );
     const desiredFingerprints = new Map(
-      [...expoReminderGroups, ...alarmKitReminderGroups]
-        .map((group) => [getReminderScheduleKey(group), getReminderGroupFingerprint(group)]),
+      [
+        ...expoReminderGroups.map((group) => [getReminderPersistenceKey(group, 'expo'), group] as const),
+        ...alarmKitReminderGroups.map((group) => [getReminderPersistenceKey(group, 'alarm'), group] as const),
+      ].map(([persistenceKey, group]) => [persistenceKey, getReminderGroupFingerprint(group)]),
     );
     let canceledExpoCount = 0;
     let canceledAlarmKitCount = 0;
@@ -1157,7 +1149,7 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
         reusedAlarmKitCount += 1;
       } else {
         try {
-          await AlarmKit.cancelTenMinuteAlarmAsync({ nativeAlarmId });
+        await AlarmKit.cancelReminderAlarmAsync({ nativeAlarmId });
           canceledAlarmKitCount += 1;
         } catch {
           // Alarm may already be delivered, canceled, or unavailable on this OS.
@@ -1165,20 +1157,26 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
       }
     }
 
-    for (const group of expoReminderGroups) {
-      const scheduleKey = getReminderScheduleKey(group);
-      if (nextExpoMap[scheduleKey]) continue;
+    const scheduledGroupsByPersistenceKey = new Map<string, ReminderGroup>([
+      ...expoReminderGroups.map((group) => [getReminderPersistenceKey(group, 'expo'), group] as const),
+      ...alarmKitReminderGroups.map((group) => [getReminderPersistenceKey(group, 'alarm'), group] as const),
+    ]);
+
+    async function scheduleExpoReminderGroup(group: ReminderGroup): Promise<boolean> {
+      const persistenceKey = getReminderPersistenceKey(group, 'expo');
+      const localBackupKey = getReminderScheduleKey(group);
+      if (nextExpoMap[persistenceKey]) return true;
 
       const fireAtMs = getReminderGroupFireAtMs(group);
       if (!Number.isFinite(fireAtMs) || fireAtMs <= Date.now()) {
         skippedPastCount += 1;
-        continue;
+        return false;
       }
 
       const isAggregate = group.reminders.length > 1;
       const reminder = group.reminders[0];
       const task = tasksById.get(reminder.parent_task_id);
-      if (!isAggregate && !task) continue;
+      if (!isAggregate && !task) return false;
 
       const notificationId = await Notifications.scheduleNotificationAsync({
         content: {
@@ -1200,7 +1198,7 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
                   ? 'DEADLINE_FINAL_CALL'
                   : 'DEADLINE_REMINDER',
                 category: 'DEADLINE_REMINDER',
-                localBackupKey: scheduleKey,
+                localBackupKey,
                 task_id: reminder.parent_task_id,
                 reminder_id: reminder.id,
                 reminder_source: reminder.source ?? 'MANUAL',
@@ -1220,14 +1218,21 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
         },
       });
 
-      nextExpoMap[scheduleKey] = notificationId;
-      nextFingerprintMap[scheduleKey] = getReminderGroupFingerprint(group);
+      nextExpoMap[persistenceKey] = notificationId;
+      nextFingerprintMap[persistenceKey] = getReminderGroupFingerprint(group);
+      scheduledGroupsByPersistenceKey.set(persistenceKey, group);
       scheduledExpoCount += 1;
+      return true;
+    }
+
+    for (const group of expoReminderGroups) {
+      await scheduleExpoReminderGroup(group);
     }
 
     for (const group of alarmKitReminderGroups) {
-      const scheduleKey = getReminderScheduleKey(group);
-      if (nextAlarmKitMap[scheduleKey]) continue;
+      const persistenceKey = getReminderPersistenceKey(group, 'alarm');
+      const localBackupKey = getReminderScheduleKey(group);
+      if (nextAlarmKitMap[persistenceKey]) continue;
 
       const reminderAtMs = getReminderGroupFireAtMs(group);
       if (!Number.isFinite(reminderAtMs) || reminderAtMs <= nowMs) {
@@ -1241,42 +1246,42 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
       if (!isAggregate && !task) continue;
 
       try {
-        const result = await AlarmKit.scheduleTenMinuteAlarmAsync({
-          reminderId: isAggregate ? scheduleKey : reminder.id,
+        const result = await AlarmKit.scheduleReminderAlarmAsync({
+          reminderId: isAggregate ? localBackupKey : reminder.id,
           taskId: isAggregate ? '' : reminder.parent_task_id,
           taskTitle: isAggregate ? `${group.reminders.length} tasks need attention` : task?.title ?? '',
           fireAtISO: new Date(reminderAtMs).toISOString(),
           aggregate: isAggregate,
           taskCount: group.reminders.length,
         });
-        nextAlarmKitMap[scheduleKey] = result.nativeAlarmId;
-        nextFingerprintMap[scheduleKey] = getReminderGroupFingerprint(group);
+        nextAlarmKitMap[persistenceKey] = result.nativeAlarmId;
+        nextFingerprintMap[persistenceKey] = getReminderGroupFingerprint(group);
         scheduledAlarmKitCount += 1;
       } catch (err) {
-        console.warn('[notifications] failed to schedule AlarmKit reminder; skipping serious alarm:', {
-          scheduleKey,
+        console.warn('[notifications] failed to schedule AlarmKit reminder; falling back to standard notification:', {
+          persistenceKey,
           reminderIds: group.reminders.map((row) => row.id),
           error: err,
         });
+        alarmKitFallbackCount += group.reminders.length;
+        if (canScheduleExpoNotifications) {
+          await scheduleExpoReminderGroup(group);
+        }
       }
     }
 
     await writeLocalReminderNotificationMapAsync(nextExpoMap);
     await writeLocalReminderAlarmKitMapAsync(nextAlarmKitMap);
     await writeLocalReminderFingerprintMapAsync(nextFingerprintMap);
-    if (expoReminderRows.length > 0) {
+    if (Object.keys(nextExpoMap).length > 0) {
       await writeLocalReminderSoundKeyAsync(notificationSoundKey);
     }
 
     // Claim exactly what ended up armed — reused schedules included, since a
     // reused schedule is still live on the OS and must keep suppressing push.
-    const groupsByScheduleKey = new Map(
-      [...expoReminderGroups, ...alarmKitReminderGroups]
-        .map((group) => [getReminderScheduleKey(group), group] as const),
-    );
     const armedReminders = Object.keys({ ...nextExpoMap, ...nextAlarmKitMap })
-      .flatMap((scheduleKey) => {
-        const group = groupsByScheduleKey.get(scheduleKey);
+      .flatMap((persistenceKey) => {
+        const group = scheduledGroupsByPersistenceKey.get(persistenceKey);
         if (!group) return [];
         const fireAtMs = getReminderGroupFireAtMs(group);
         if (!Number.isFinite(fireAtMs)) return [];

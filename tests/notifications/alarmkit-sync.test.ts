@@ -29,8 +29,8 @@ const mockClaimDeleteIn = jest.fn();
 const mockIsAlarmKitAvailableAsync = jest.fn();
 const mockGetAlarmAuthorizationStatusAsync = jest.fn();
 const mockRequestAlarmAuthorizationAsync = jest.fn();
-const mockScheduleTenMinuteAlarmAsync = jest.fn();
-const mockCancelTenMinuteAlarmAsync = jest.fn();
+const mockScheduleReminderAlarmAsync = jest.fn();
+const mockCancelReminderAlarmAsync = jest.fn();
 
 jest.mock('react-native', () => {
   return {
@@ -69,8 +69,8 @@ jest.mock('alarm-kit', () => ({
   isAlarmKitAvailableAsync: mockIsAlarmKitAvailableAsync,
   getAlarmAuthorizationStatusAsync: mockGetAlarmAuthorizationStatusAsync,
   requestAlarmAuthorizationAsync: mockRequestAlarmAuthorizationAsync,
-  scheduleTenMinuteAlarmAsync: mockScheduleTenMinuteAlarmAsync,
-  cancelTenMinuteAlarmAsync: mockCancelTenMinuteAlarmAsync,
+  scheduleReminderAlarmAsync: mockScheduleReminderAlarmAsync,
+  cancelReminderAlarmAsync: mockCancelReminderAlarmAsync,
 }));
 
 jest.mock('expo-task-manager', () => ({
@@ -185,6 +185,7 @@ function reminderFingerprint(reminders: any[]) {
         id: reminder.id,
         taskId: reminder.parent_task_id,
         reminderAt: reminder.reminder_at,
+        alarmEnabled: reminder.alarm_enabled,
       }))
       .sort((left, right) => left.id.localeCompare(right.id)),
   });
@@ -215,6 +216,7 @@ beforeEach(async () => {
     parent_task_id: 'task-1',
     reminder_at: futureIso(20),
     source: 'DEFAULT_DEADLINE_10M',
+    alarm_enabled: true,
     notified_at: null,
   }];
   mockGetPermissionsAsync.mockResolvedValue({ status: 'granted' });
@@ -238,7 +240,7 @@ beforeEach(async () => {
   mockIsAlarmKitAvailableAsync.mockResolvedValue(false);
   mockGetAlarmAuthorizationStatusAsync.mockResolvedValue('unavailable');
   mockRequestAlarmAuthorizationAsync.mockResolvedValue('authorized');
-  mockScheduleTenMinuteAlarmAsync.mockResolvedValue({ nativeAlarmId: 'native-alarm-1' });
+  mockScheduleReminderAlarmAsync.mockResolvedValue({ nativeAlarmId: 'native-alarm-1' });
   mockClaimUpsert.mockResolvedValue({ error: null });
   mockClaimDeleteNot.mockResolvedValue({ error: null });
   mockClaimDeleteIn.mockResolvedValue({ error: null });
@@ -250,7 +252,7 @@ test('schedules iOS 26 DEFAULT_DEADLINE_10M reminders with AlarmKit', async () =
 
   await syncLocalReminderNotificationsAsync('user-1');
 
-  expect(mockScheduleTenMinuteAlarmAsync).toHaveBeenCalledWith({
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledWith({
     reminderId: 'reminder-1',
     taskId: 'task-1',
     taskTitle: 'Pay rent',
@@ -259,7 +261,73 @@ test('schedules iOS 26 DEFAULT_DEADLINE_10M reminders with AlarmKit', async () =
     taskCount: 1,
   });
   expect(mockScheduleNotificationAsync).not.toHaveBeenCalled();
-  expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({ 'reminder-1': 'native-alarm-1' }));
+  expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({ 'alarm|reminder-1': 'native-alarm-1' }));
+});
+
+test('uses AlarmKit for any reminder source when the reminder is tagged', async () => {
+  mockIsAlarmKitAvailableAsync.mockResolvedValue(true);
+  mockGetAlarmAuthorizationStatusAsync.mockResolvedValue('authorized');
+  mockReminders[0] = {
+    ...mockReminders[0],
+    source: 'MANUAL',
+    alarm_enabled: true,
+  };
+
+  await syncLocalReminderNotificationsAsync('user-1');
+
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledTimes(1);
+  expect(mockScheduleNotificationAsync).not.toHaveBeenCalled();
+});
+
+test('keeps an untagged ten-minute reminder on the standard notification path', async () => {
+  mockIsAlarmKitAvailableAsync.mockResolvedValue(true);
+  mockGetAlarmAuthorizationStatusAsync.mockResolvedValue('authorized');
+  mockReminders[0] = { ...mockReminders[0], alarm_enabled: false };
+
+  await syncLocalReminderNotificationsAsync('user-1');
+
+  expect(mockIsAlarmKitAvailableAsync).not.toHaveBeenCalled();
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
+  expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(1);
+});
+
+test('falls back to Expo when native AlarmKit scheduling fails', async () => {
+  mockIsAlarmKitAvailableAsync.mockResolvedValue(true);
+  mockGetAlarmAuthorizationStatusAsync.mockResolvedValue('authorized');
+  mockScheduleReminderAlarmAsync.mockRejectedValueOnce(new Error('native schedule failed'));
+
+  await syncLocalReminderNotificationsAsync('user-1');
+
+  expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(1);
+  expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({}));
+  expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({
+    'expo|reminder-1': 'expo-notification-1',
+  }));
+});
+
+test('keeps alarm and normal reminders in separate channels in the same minute', async () => {
+  mockIsAlarmKitAvailableAsync.mockResolvedValue(true);
+  mockGetAlarmAuthorizationStatusAsync.mockResolvedValue('authorized');
+  const reminderAt = futureIso(20);
+  mockTasks = [
+    { id: 'task-1', title: 'Pay rent', status: 'ACTIVE' },
+    { id: 'task-2', title: 'Clean kitchen', status: 'ACTIVE' },
+  ];
+  mockReminders = [
+    { id: 'alarm-reminder', parent_task_id: 'task-1', reminder_at: reminderAt, source: 'MANUAL', alarm_enabled: true, notified_at: null },
+    { id: 'normal-reminder', parent_task_id: 'task-2', reminder_at: reminderAt, source: 'MANUAL', alarm_enabled: false, notified_at: null },
+  ];
+
+  await syncLocalReminderNotificationsAsync('user-1');
+
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledTimes(1);
+  expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(1);
+  expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({
+    'alarm|alarm-reminder': 'native-alarm-1',
+  }));
+  expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({
+    'expo|normal-reminder': 'expo-notification-1',
+  }));
 });
 
 test('uses normal local notifications for DEFAULT_DEADLINE_10M when AlarmKit is unavailable', async () => {
@@ -268,9 +336,9 @@ test('uses normal local notifications for DEFAULT_DEADLINE_10M when AlarmKit is 
   await syncLocalReminderNotificationsAsync('user-1');
 
   expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(1);
-  expect(mockScheduleTenMinuteAlarmAsync).not.toHaveBeenCalled();
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
   expectScheduledAtExactReminderTime(mockReminders[0].reminder_at);
-  expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({ 'reminder-1': 'expo-notification-1' }));
+  expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({ 'expo|reminder-1': 'expo-notification-1' }));
 });
 
 test('aggregates same-minute Expo local reminders', async () => {
@@ -316,7 +384,7 @@ test('aggregates same-minute Expo local reminders', async () => {
       }),
     }),
   }));
-  expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({ [aggregateKey]: 'expo-notification-1' }));
+  expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({ [`expo|${aggregateKey}`]: 'expo-notification-1' }));
 });
 
 test('aggregates DEFAULT_DEADLINE_DUE local reminders with final-call copy', async () => {
@@ -397,7 +465,7 @@ test('schedules one individual final call when the other same-minute task is ina
     }),
   }));
   expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({
-    'reminder-due-1': 'expo-notification-1',
+    'expo|reminder-due-1': 'expo-notification-1',
   }));
 });
 
@@ -450,7 +518,7 @@ test('falls back to a standard notification when AlarmKit is denied', async () =
   // Keying the Expo exclusion on availability rather than authorization used to
   // drop this reminder from both channels: no alarm and no notification, on any
   // iOS 26 device where the user had not granted alarm permission.
-  expect(mockScheduleTenMinuteAlarmAsync).not.toHaveBeenCalled();
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
   expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(1);
   expectScheduledAtExactReminderTime(mockReminders[0].reminder_at);
   expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({}));
@@ -470,7 +538,7 @@ test('falls back to a standard notification when alarm permission is undecided',
   expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(1);
 });
 
-test('requests alarm permission only while the app is foregrounded', async () => {
+test('does not request alarm permission from background reconciliation', async () => {
   mockIsAlarmKitAvailableAsync.mockResolvedValue(true);
   mockGetAlarmAuthorizationStatusAsync.mockResolvedValue('not_determined');
   mockRequestAlarmAuthorizationAsync.mockResolvedValue('authorized');
@@ -478,24 +546,24 @@ test('requests alarm permission only while the app is foregrounded', async () =>
 
   await syncLocalReminderNotificationsAsync('user-1');
 
-  expect(mockRequestAlarmAuthorizationAsync).toHaveBeenCalled();
-  expect(mockScheduleTenMinuteAlarmAsync).toHaveBeenCalled();
-  expect(mockScheduleNotificationAsync).not.toHaveBeenCalled();
+  expect(mockRequestAlarmAuthorizationAsync).not.toHaveBeenCalled();
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
+  expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(1);
 });
 
 test('reuses an existing valid AlarmKit mapping', async () => {
   mockIsAlarmKitAvailableAsync.mockResolvedValue(true);
   mockGetAlarmAuthorizationStatusAsync.mockResolvedValue('authorized');
-  await AsyncStorage.setItem(ALARMKIT_MAP_KEY, JSON.stringify({ 'reminder-1': 'native-alarm-existing' }));
+  await AsyncStorage.setItem(ALARMKIT_MAP_KEY, JSON.stringify({ 'alarm|reminder-1': 'native-alarm-existing' }));
   await AsyncStorage.setItem(FINGERPRINT_MAP_KEY, JSON.stringify({
-    'reminder-1': reminderFingerprint(mockReminders),
+    'alarm|reminder-1': reminderFingerprint(mockReminders),
   }));
 
   await syncLocalReminderNotificationsAsync('user-1');
 
-  expect(mockScheduleTenMinuteAlarmAsync).not.toHaveBeenCalled();
-  expect(mockCancelTenMinuteAlarmAsync).not.toHaveBeenCalled();
-  expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({ 'reminder-1': 'native-alarm-existing' }));
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
+  expect(mockCancelReminderAlarmAsync).not.toHaveBeenCalled();
+  expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({ 'alarm|reminder-1': 'native-alarm-existing' }));
 });
 
 test('replaces an Expo notification when postponing changes the reminder time', async () => {
@@ -529,8 +597,8 @@ test('replaces an AlarmKit alarm when postponing changes the reminder time', asy
 
   await syncLocalReminderNotificationsAsync('user-1');
 
-  expect(mockCancelTenMinuteAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'alarm-at-old-deadline' });
-  expect(mockScheduleTenMinuteAlarmAsync).toHaveBeenCalledWith(expect.objectContaining({
+  expect(mockCancelReminderAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'alarm-at-old-deadline' });
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledWith(expect.objectContaining({
     fireAtISO: new Date(mockReminders[0].reminder_at).toISOString(),
   }));
 });
@@ -549,6 +617,7 @@ test('aggregates same-minute iOS 26 AlarmKit reminders', async () => {
       parent_task_id: 'task-1',
       reminder_at: reminderAt,
       source: 'DEFAULT_DEADLINE_10M',
+      alarm_enabled: true,
       notified_at: null,
     },
     {
@@ -556,6 +625,7 @@ test('aggregates same-minute iOS 26 AlarmKit reminders', async () => {
       parent_task_id: 'task-2',
       reminder_at: reminderAt,
       source: 'DEFAULT_DEADLINE_10M',
+      alarm_enabled: true,
       notified_at: null,
     },
   ];
@@ -563,8 +633,8 @@ test('aggregates same-minute iOS 26 AlarmKit reminders', async () => {
   await syncLocalReminderNotificationsAsync('user-1');
 
   const aggregateKey = `aggregate|DEFAULT_DEADLINE_10M|${reminderMinuteKey(reminderAt)}`;
-  expect(mockScheduleTenMinuteAlarmAsync).toHaveBeenCalledTimes(1);
-  expect(mockScheduleTenMinuteAlarmAsync).toHaveBeenCalledWith({
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledTimes(1);
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledWith({
     reminderId: aggregateKey,
     taskId: '',
     taskTitle: '2 tasks need attention',
@@ -573,7 +643,7 @@ test('aggregates same-minute iOS 26 AlarmKit reminders', async () => {
     taskCount: 2,
   });
   expect(mockScheduleNotificationAsync).not.toHaveBeenCalled();
-  expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({ [aggregateKey]: 'native-alarm-1' }));
+  expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({ [`alarm|${aggregateKey}`]: 'native-alarm-1' }));
 });
 
 test('cancels old per-reminder schedules when replacing them with an aggregate notification', async () => {
@@ -609,7 +679,7 @@ test('cancels old per-reminder schedules when replacing them with an aggregate n
   const aggregateKey = `aggregate|DEFAULT_DEADLINE_1H|${reminderMinuteKey(reminderAt)}`;
   expect(mockCancelScheduledNotificationAsync).toHaveBeenCalledWith('old-notification-1');
   expect(mockCancelScheduledNotificationAsync).toHaveBeenCalledWith('old-notification-2');
-  expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({ [aggregateKey]: 'expo-notification-1' }));
+  expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({ [`expo|${aggregateKey}`]: 'expo-notification-1' }));
 });
 
 test('cancels stale AlarmKit mappings when reminders are no longer valid', async () => {
@@ -620,8 +690,8 @@ test('cancels stale AlarmKit mappings when reminders are no longer valid', async
 
   await syncLocalReminderNotificationsAsync('user-1');
 
-  expect(mockCancelTenMinuteAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'native-alarm-existing' });
-  expect(mockScheduleTenMinuteAlarmAsync).not.toHaveBeenCalled();
+  expect(mockCancelReminderAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'native-alarm-existing' });
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
   expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({}));
 });
 
@@ -639,7 +709,7 @@ test('keeps non-10-minute reminders on the Expo notifications path', async () =>
   await syncLocalReminderNotificationsAsync('user-1');
 
   expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(1);
-  expect(mockScheduleTenMinuteAlarmAsync).not.toHaveBeenCalled();
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
 });
 
 test('schedules DEFAULT_DEADLINE_DUE reminders as final-call Expo notifications', async () => {
@@ -666,7 +736,7 @@ test('schedules DEFAULT_DEADLINE_DUE reminders as final-call Expo notifications'
       }),
     }),
   }));
-  expect(mockScheduleTenMinuteAlarmAsync).not.toHaveBeenCalled();
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
 });
 
 test('skips DEFAULT_DEADLINE_DUE reminders when final call is disabled', async () => {
@@ -686,7 +756,7 @@ test('skips DEFAULT_DEADLINE_DUE reminders when final call is disabled', async (
   await syncLocalReminderNotificationsAsync('user-1');
 
   expect(mockScheduleNotificationAsync).not.toHaveBeenCalled();
-  expect(mockScheduleTenMinuteAlarmAsync).not.toHaveBeenCalled();
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
   expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({}));
 });
 
@@ -827,7 +897,7 @@ test('remote reminder delivery cancels matching Expo and AlarmKit backups', asyn
   expect(recorded).toBe(true);
   expect(mockCancelScheduledNotificationAsync).toHaveBeenCalledWith('expo-notification-1');
   expect(mockDismissNotificationAsync).toHaveBeenCalledWith('expo-notification-1');
-  expect(mockCancelTenMinuteAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'native-alarm-1' });
+  expect(mockCancelReminderAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'native-alarm-1' });
   expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({}));
   expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({}));
   expect(JSON.parse((await AsyncStorage.getItem(REMOTE_ACK_KEY)) ?? '{}')).toEqual({
@@ -880,8 +950,8 @@ test('remote aggregate reminder delivery cancels aggregate and individual backup
   expect(mockDismissNotificationAsync).toHaveBeenCalledWith('expo-aggregate-1');
   expect(mockDismissNotificationAsync).toHaveBeenCalledWith('expo-individual-1');
   expect(mockDismissNotificationAsync).toHaveBeenCalledWith('expo-individual-2');
-  expect(mockCancelTenMinuteAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'native-individual-1' });
-  expect(mockCancelTenMinuteAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'native-individual-2' });
+  expect(mockCancelReminderAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'native-individual-1' });
+  expect(mockCancelReminderAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'native-individual-2' });
   expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({}));
   expect(await AsyncStorage.getItem(ALARMKIT_MAP_KEY)).toBe(JSON.stringify({}));
   expect(JSON.parse((await AsyncStorage.getItem(REMOTE_ACK_KEY)) ?? '{}')).toEqual({
@@ -945,7 +1015,7 @@ test('completion immediately cancels every local schedule containing the task', 
   expect(mockCancelScheduledNotificationAsync).toHaveBeenCalledWith('expo-individual');
   expect(mockCancelScheduledNotificationAsync).toHaveBeenCalledWith('expo-aggregate');
   expect(mockCancelScheduledNotificationAsync).not.toHaveBeenCalledWith('expo-other');
-  expect(mockCancelTenMinuteAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'alarm-individual' });
+  expect(mockCancelReminderAlarmAsync).toHaveBeenCalledWith({ nativeAlarmId: 'alarm-individual' });
   expect(JSON.parse((await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)) ?? '{}')).toEqual({
     'reminder-other': 'expo-other',
   });
@@ -984,7 +1054,7 @@ test('skips scheduling local backup when remote delivery was already recorded', 
   await syncLocalReminderNotificationsAsync('user-1');
 
   expect(mockScheduleNotificationAsync).not.toHaveBeenCalled();
-  expect(mockScheduleTenMinuteAlarmAsync).not.toHaveBeenCalled();
+  expect(mockScheduleReminderAlarmAsync).not.toHaveBeenCalled();
   expect(await AsyncStorage.getItem(NOTIFICATION_MAP_KEY)).toBe(JSON.stringify({}));
 });
 
@@ -1029,16 +1099,16 @@ test('bunches same-minute ten-minute reminders into one AlarmKit alarm', async (
     { id: 'task-3', title: 'Ship PR', status: 'ACTIVE' },
   ];
   mockReminders = [
-    { id: 'r1', parent_task_id: 'task-1', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', notified_at: null },
-    { id: 'r2', parent_task_id: 'task-2', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', notified_at: null },
-    { id: 'r3', parent_task_id: 'task-3', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', notified_at: null },
+    { id: 'r1', parent_task_id: 'task-1', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', alarm_enabled: true, notified_at: null },
+    { id: 'r2', parent_task_id: 'task-2', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', alarm_enabled: true, notified_at: null },
+    { id: 'r3', parent_task_id: 'task-3', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', alarm_enabled: true, notified_at: null },
   ];
 
   await syncLocalReminderNotificationsAsync('user-1');
 
   // Three tasks due in the same minute must not produce three alarms.
-  expect(mockScheduleTenMinuteAlarmAsync).toHaveBeenCalledTimes(1);
-  expect(mockScheduleTenMinuteAlarmAsync).toHaveBeenCalledWith(expect.objectContaining({
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledTimes(1);
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledWith(expect.objectContaining({
     aggregate: true,
     taskCount: 3,
     taskId: '',
@@ -1056,12 +1126,12 @@ test('releases claims for every task sharing a cancelled aggregate alarm', async
     { id: 'task-2', title: 'Call mum', status: 'ACTIVE' },
   ];
   mockReminders = [
-    { id: 'r1', parent_task_id: 'task-1', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', notified_at: null },
-    { id: 'r2', parent_task_id: 'task-2', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', notified_at: null },
+    { id: 'r1', parent_task_id: 'task-1', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', alarm_enabled: true, notified_at: null },
+    { id: 'r2', parent_task_id: 'task-2', reminder_at: reminderAt, source: 'DEFAULT_DEADLINE_10M', alarm_enabled: true, notified_at: null },
   ];
 
   await syncLocalReminderNotificationsAsync('user-1');
-  expect(mockScheduleTenMinuteAlarmAsync).toHaveBeenCalledTimes(1);
+  expect(mockScheduleReminderAlarmAsync).toHaveBeenCalledTimes(1);
 
   await cancelLocalReminderNotificationsForTaskAsync('task-1');
 

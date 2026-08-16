@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
 import type { SubtaskRowData, TaskRowData } from '@/components/TaskRow';
@@ -16,6 +17,8 @@ import {
   DEFAULT_PAST_TASK_PAGE_SIZE,
   getPastTaskRefreshLimit,
 } from '@/lib/tasks/task-history-pagination';
+import { getEffectiveTaskStatus, getNextMissedProjectionAt } from '@/lib/tasks/task-effective-status';
+import { confirmAuthoritativeTaskTransition } from '@/lib/tasks/useTaskTransitionExecutor';
 
 export type { DashboardSortMode } from '@/lib/tasks/task-dashboard-sort';
 
@@ -24,7 +27,8 @@ const DEFAULT_SORT_MODE = 'deadline_asc' as const;
 
 type RawTask = {
   id: string;
-  user_id?: string;
+  user_id: string;
+  voucher_id: string;
   title: string;
   deadline: string;
   status: string;
@@ -47,6 +51,8 @@ type TaskRealtimePayload = {
 function toPastRowData(row: RawTask): TaskRowData {
   return {
     id: row.id,
+    user_id: row.user_id,
+    voucher_id: row.voucher_id,
     title: row.title,
     deadline: row.deadline,
     status: row.status,
@@ -89,7 +95,7 @@ async function fetchTaskBuckets(
 ): Promise<TaskBucketsData> {
   const pastQuery = supabase
     .from('tasks')
-    .select('id, title, deadline, status, has_proof, requires_proof, created_at, updated_at, postponed_at, recurrence_rule_id, recurrence_rule:recurrence_rules(paused_at)')
+    .select('id, user_id, voucher_id, title, deadline, status, has_proof, requires_proof, created_at, updated_at, postponed_at, recurrence_rule_id, recurrence_rule:recurrence_rules(paused_at)')
     .eq('user_id', userId)
     .in('status', TASK_PAST_STATUSES)
     .order('updated_at', { ascending: false })
@@ -98,7 +104,7 @@ async function fetchTaskBuckets(
   const [activeRes, pastRes] = await Promise.all([
     supabase
       .from('tasks')
-      .select('id, title, deadline, status, has_proof, requires_proof, created_at, postponed_at, recurrence_rule_id, recurrence_rule:recurrence_rules(paused_at)')
+      .select('id, user_id, voucher_id, title, deadline, status, has_proof, requires_proof, created_at, postponed_at, recurrence_rule_id, recurrence_rule:recurrence_rules(paused_at)')
       .eq('user_id', userId)
       .in('status', TASK_ACTIVE_STATUSES)
       .order('deadline', { ascending: true }),
@@ -134,6 +140,8 @@ async function fetchTaskBuckets(
     const subs = subtasksByTaskId.get(row.id);
     return {
       id: row.id,
+      user_id: row.user_id,
+      voucher_id: row.voucher_id,
       title: row.title,
       deadline: row.deadline,
       status: row.status,
@@ -187,6 +195,45 @@ function useTaskLists(sortMode: DashboardSortMode = DEFAULT_SORT_MODE): TaskBuck
     },
     enabled: Boolean(user?.id),
   });
+  const [projectionNowMs, setProjectionNowMs] = useState(() => Date.now());
+  const projectedData = useMemo(() => {
+    const current = query.data;
+    if (!current) return current;
+    const activeRows = [...current.dueSoonTasks, ...current.futureTasks];
+    const projectedMisses = activeRows
+      .filter((task) => getEffectiveTaskStatus(task, projectionNowMs) === 'MISSED')
+      .map((task) => ({ ...task, status: 'MISSED' }));
+    if (projectedMisses.length === 0) return current;
+    const projectedIds = new Set(projectedMisses.map((task) => task.id));
+    return {
+      ...current,
+      dueSoonTasks: current.dueSoonTasks.filter((task) => !projectedIds.has(task.id)),
+      futureTasks: current.futureTasks.filter((task) => !projectedIds.has(task.id)),
+      pastTasks: sortPastTasksLatest([
+        ...projectedMisses,
+        ...current.pastTasks.filter((task) => !projectedIds.has(task.id)),
+      ]),
+    };
+  }, [projectionNowMs, query.data]);
+
+  useEffect(() => {
+    const activeRows = [
+      ...(query.data?.dueSoonTasks ?? []),
+      ...(query.data?.futureTasks ?? []),
+    ];
+    const nextAt = getNextMissedProjectionAt(activeRows, Date.now());
+    if (nextAt === null) return;
+    const delay = Math.min(2_147_000_000, Math.max(0, nextAt - Date.now() + 1));
+    const timer = setTimeout(() => setProjectionNowMs(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [query.data?.dueSoonTasks, query.data?.futureTasks]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') setProjectionNowMs(Date.now());
+    });
+    return () => subscription.remove();
+  }, []);
   // Stable ref to pastTasks.length so loadMorePastTasks doesn't need it as a dep
   const pastTasksLenRef = useRef((query.data?.pastTasks ?? []).length);
   pastTasksLenRef.current = (query.data?.pastTasks ?? []).length;
@@ -212,7 +259,7 @@ function useTaskLists(sortMode: DashboardSortMode = DEFAULT_SORT_MODE): TaskBuck
     try {
       const query = supabase
         .from('tasks')
-        .select('id, title, deadline, status, has_proof, requires_proof, created_at, updated_at, postponed_at, recurrence_rule_id, recurrence_rule:recurrence_rules(paused_at)')
+        .select('id, user_id, voucher_id, title, deadline, status, has_proof, requires_proof, created_at, updated_at, postponed_at, recurrence_rule_id, recurrence_rule:recurrence_rules(paused_at)')
         .eq('user_id', user.id)
         .in('status', TASK_PAST_STATUSES)
         .order('updated_at', { ascending: false })
@@ -266,6 +313,7 @@ function useTaskLists(sortMode: DashboardSortMode = DEFAULT_SORT_MODE): TaskBuck
       ?? typedPayload.new
       ?? typedPayload.old;
     if (!row?.id) return;
+    confirmAuthoritativeTaskTransition(row.id);
     if (row.user_id && row.user_id !== user.id) return;
 
     queryClient.setQueryData<TaskBucketsData>(
@@ -311,6 +359,8 @@ function useTaskLists(sortMode: DashboardSortMode = DEFAULT_SORT_MODE): TaskBuck
         if (TASK_ACTIVE_STATUS_SET.has(nextStatus)) {
           const activeTask: TaskRowData = {
             id: taskId,
+            user_id: row.user_id ?? existing?.user_id,
+            voucher_id: row.voucher_id ?? existing?.voucher_id,
             title,
             deadline,
             status: nextStatus,
@@ -346,6 +396,8 @@ function useTaskLists(sortMode: DashboardSortMode = DEFAULT_SORT_MODE): TaskBuck
         if (TASK_PAST_STATUS_SET.has(nextStatus)) {
           const pastTask: TaskRowData = {
             id: taskId,
+            user_id: row.user_id ?? existing?.user_id,
+            voucher_id: row.voucher_id ?? existing?.voucher_id,
             title,
             deadline,
             status: nextStatus,
@@ -382,9 +434,9 @@ function useTaskLists(sortMode: DashboardSortMode = DEFAULT_SORT_MODE): TaskBuck
   });
 
   return {
-    dueSoonTasks: query.data?.dueSoonTasks ?? [],
-    futureTasks: query.data?.futureTasks ?? [],
-    pastTasks: query.data?.pastTasks ?? [],
+    dueSoonTasks: projectedData?.dueSoonTasks ?? [],
+    futureTasks: projectedData?.futureTasks ?? [],
+    pastTasks: projectedData?.pastTasks ?? [],
     hasMorePast: query.data?.hasMorePast ?? false,
     loadingMore,
     loading: query.isLoading,

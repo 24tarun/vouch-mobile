@@ -18,9 +18,9 @@ type NativePomoLifecycleModule = {
 const NativePomoLifecycle = requireOptionalNativeModule<NativePomoLifecycleModule>('PomoLifecycle');
 
 export async function armPomoExitRequestAsync(input: PomoExitRequest): Promise<void> {
-  await NativePomoLifecycle?.armExitRequestAsync(input);
+  await NativePomoLifecycle?.armExitRequestAsync?.(input);
 }
 
 export async function disarmPomoExitRequestAsync(): Promise<void> {
-  await NativePomoLifecycle?.disarmExitRequestAsync();
+  await NativePomoLifecycle?.disarmExitRequestAsync?.();
 }

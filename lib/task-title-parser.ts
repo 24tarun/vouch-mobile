@@ -12,22 +12,22 @@
 
 import { MAX_POMO_DURATION_MINUTES } from '@/lib/constants/timings';
 
-export interface ParsedClockToken {
+interface ParsedClockToken {
   hours: number;
   minutes: number;
 }
 
-export interface WeekdayTokenMatch {
+interface WeekdayTokenMatch {
   token: string;
   weekday: number;
   index: number;
 }
 
-export type ParsedDateToken =
+type ParsedDateToken =
   | { kind: 'ordinal'; day: number; index: number }
   | { kind: 'slash'; day: number; month: number; year: number | null; index: number };
 
-export type RepeatToken = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
+type RepeatToken = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
 
 const WEEKDAY_TOKEN_PATTERN =
   '\\b@?(mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\\b';
@@ -80,7 +80,7 @@ function findTaskDescriptionCommand(text: string): TaskDescriptionCommandMatch |
   };
 }
 
-export interface ParsedTaskDescription {
+interface ParsedTaskDescription {
   taskInput: string;
   description: string | null;
 }
@@ -366,21 +366,21 @@ const EVENT_START_INVALID_ERROR = 'Event start time is invalid. Use -start930 or
 const EVENT_END_INVALID_ERROR = 'Event end time is invalid. Use -end930 or -end15:00.';
 const EVENT_END_BEFORE_START_ERROR = 'Event end time must be after start time.';
 
-export interface ExtractedEventTokens {
+interface ExtractedEventTokens {
   hasEvent: boolean;
   startToken?: string;
   endToken?: string;
   errors: string[];
 }
 
-export interface ResolveEventScheduleOptions {
+interface ResolveEventScheduleOptions {
   rawTitle: string;
   anchorDate: Date;
   defaultDurationMinutes: number;
   now?: Date;
 }
 
-export interface ResolveEventScheduleResult {
+interface ResolveEventScheduleResult {
   hasEvent: boolean;
   startDate: Date | null;
   endDate: Date | null;
@@ -472,7 +472,7 @@ export function resolveEventSchedule(options: ResolveEventScheduleOptions): Reso
   return { hasEvent: true, startDate, endDate };
 }
 
-export interface ResolveTaskDeadlineResult {
+interface ResolveTaskDeadlineResult {
   deadline: Date;
   error: string | null;
 }
@@ -577,7 +577,7 @@ export function resolveTaskDeadline(
 
 export type GoogleEventColorId = '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | '11';
 
-export interface GoogleEventColorOption {
+interface GoogleEventColorOption {
   aliasToken: string;
   nativeToken: string;
   colorId: GoogleEventColorId;

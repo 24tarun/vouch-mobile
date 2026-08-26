@@ -13,7 +13,7 @@ interface LedgerReportHttpResponse {
   text: () => Promise<string>;
 }
 
-export type LedgerReportResult =
+type LedgerReportResult =
   | { success: true; message: string }
   | { success: false; error: string };
 

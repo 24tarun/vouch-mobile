@@ -30,3 +30,5 @@ android/
 
 !modules/alarm-kit/ios/
 !modules/alarm-kit/ios/**
+!modules/pomo-lifecycle/ios/
+!modules/pomo-lifecycle/ios/**

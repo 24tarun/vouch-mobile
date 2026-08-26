@@ -28,7 +28,7 @@ export interface TaskMutationResult {
   deletedTaskId?: string;
 }
 
-export interface PausedRecurrenceSettingsPatch {
+interface PausedRecurrenceSettingsPatch {
   timeOfDay?: string;
   failureCostCents?: number;
   voucherId?: string;

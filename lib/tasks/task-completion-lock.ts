@@ -1,11 +1,12 @@
+// The client mirrors the server's completion-editing gate so the UI predicts
+// exactly what supabase/functions/task-proof-upload will accept. The status
+// list itself is imported (not copied) from the server module so the two
+// sides cannot drift again -- see code-review/02-correctness-findings.md #1.
+import { COMPLETION_EDITABLE_STATUSES } from '../../supabase/functions/task-proof-upload/task-proof-deadline';
+
 export const DEADLINE_INCLUSIVE_MINUTE_MS = 60 * 1000;
 
-export const COMPLETION_EDITABLE_STATUSES = [
-  'AWAITING_VOUCHER',
-  'AWAITING_AI',
-  'MARKED_COMPLETE',
-  'ACCEPTED',
-] as const;
+export { COMPLETION_EDITABLE_STATUSES };
 
 const completionEditableStatusSet = new Set<string>(COMPLETION_EDITABLE_STATUSES);
 

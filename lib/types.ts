@@ -37,15 +37,9 @@ export interface AiVoucherQuota {
   canStartReview: boolean;
 }
 
-export type LedgerEntryType =
-  | 'failure'
-  | 'rectified'
-  | 'override'
-  | 'voucher_timeout_penalty';
-
-export type ProofUploadState = 'PENDING' | 'UPLOADED' | 'FAILED';
-export type ProofOrigin = 'CAMERA' | 'LIBRARY' | 'UNKNOWN';
-export type ProofTimestampSource =
+type ProofUploadState = 'PENDING' | 'UPLOADED' | 'FAILED';
+type ProofOrigin = 'CAMERA' | 'LIBRARY' | 'UNKNOWN';
+type ProofTimestampSource =
   | 'CAMERA_CAPTURE'
   | 'EXIF'
   | 'EMBEDDED_METADATA'
@@ -62,7 +56,7 @@ export type ReminderSource =
   | 'DEFAULT_DEADLINE_10M'
   | 'DEFAULT_DEADLINE_DUE';
 
-export type RecurrenceFrequency =
+type RecurrenceFrequency =
   | 'DAILY'
   | 'WEEKLY'
   | 'MONTHLY'
@@ -134,13 +128,6 @@ export interface Charity {
   key: string;
   name: string;
   is_active: boolean;
-}
-
-export interface Friendship {
-  id: string;
-  user_id: string;
-  friend_id: string;
-  created_at: string;
 }
 
 export interface Task {
@@ -282,33 +269,6 @@ export interface AiVouch {
   vouched_at: string;
 }
 
-export interface LedgerEntry {
-  id: string;
-  user_id: string;
-  task_id: string;
-  period: string; // YYYY-MM
-  amount_cents: number;
-  entry_type: LedgerEntryType;
-  created_at: string;
-}
-
-export interface RectifyPass {
-  id: string;
-  user_id: string;
-  task_id: string;
-  authorized_by: string;
-  period: string; // YYYY-MM
-  created_at: string;
-}
-
-export interface Override {
-  id: string;
-  user_id: string;
-  task_id: string;
-  period: string; // YYYY-MM
-  created_at: string;
-}
-
 export interface PomoSession {
   id: string;
   user_id: string;
@@ -359,31 +319,3 @@ export interface RecurrenceRule {
   updated_at: string;
 }
 
-export interface ExpoPushToken {
-  id: string;
-  user_id: string;
-  token: string;
-  device_name: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-// ─── Composite / display types ────────────────────────────────────────────────
-
-export interface TaskWithRelations extends Task {
-  user?: Profile;
-  voucher?: Profile;
-  events?: TaskEvent[];
-  recurrence_rule?: RecurrenceRule | null;
-  subtasks?: TaskSubtask[];
-  reminders?: TaskReminder[];
-  completion_proof?: TaskCompletionProof | null;
-}
-
-export interface VoucherPendingTask extends TaskWithRelations {
-  pending_display_type: 'ACTIVE' | 'AWAITING_VOUCHER';
-  pending_deadline_at: string | null;
-  pending_actionable: boolean;
-  proof_request_count: number;
-  rectify_passes_used: number;
-}

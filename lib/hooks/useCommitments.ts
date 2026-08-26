@@ -40,7 +40,7 @@ export interface CommitmentListItem extends Commitment {
 
 // ─── Hook result ──────────────────────────────────────────────────────────────
 
-export interface UseCommitmentsResult {
+interface UseCommitmentsResult {
   commitments: CommitmentListItem[];
   currency: Currency;
   loading: boolean;

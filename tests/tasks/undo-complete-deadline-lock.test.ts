@@ -16,11 +16,11 @@ jest.mock('@/lib/user-client-instance', () => ({
 jest.mock('@/lib/task-postpone', () => ({ postponeTask: jest.fn() }));
 jest.mock('@/lib/notifications', () => ({ cancelLocalReminderNotificationsForTaskAsync: jest.fn() }));
 jest.mock('@/lib/task-proof-upload', () => ({
-  purgeTaskProofForFinalState: jest.fn(), queueAiEvalForTask: jest.fn(),
+  purgeTaskProofForFinalState: jest.fn(),
   removeCurrentTaskProofAsset: jest.fn(), uploadTaskProofAsset: jest.fn(),
 }));
 jest.mock('@/lib/google-calendar-mobile-sync', () => ({
-  syncGoogleCalendarTaskAfterDelete: jest.fn(), syncGoogleCalendarTaskAfterSurrender: jest.fn(),
+  syncGoogleCalendarTaskAfterDelete: jest.fn(),
 }));
 
 import { undoCompleteTask } from '@/lib/tasks/task-actions';

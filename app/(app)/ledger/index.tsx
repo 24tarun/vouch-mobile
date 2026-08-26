@@ -16,7 +16,7 @@ import { highlightedRowBackground, type Colors, radius, spacing, typography } fr
 import { useTheme } from '@/lib/ThemeContext';
 import { useAuth } from '@/hooks/useAuth';
 import { PageHeader } from '@/components/PageHeader';
-import { useLedger } from '@/lib/hooks/useLedger';
+import { useLedger, type LedgerMonth } from '@/lib/hooks/useLedger';
 import { requestCurrentMonthLedgerReport } from '@/lib/ledger-report';
 
 type CurrencyCode = 'USD' | 'EUR' | 'INR';
@@ -40,17 +40,6 @@ interface LedgerEntry {
   deadline: string | null;
   kind: LedgerEntryKind;
   taskStatus: string | null;
-}
-
-interface LedgerMonth {
-  id: string;
-  label: string;
-  projectedDonationCents: number;
-  rectifyPassesUsed: number;
-  keptCents: number;
-  failures: number;
-  totalCents: number;
-  entries: LedgerEntry[];
 }
 
 function monthStart(date: Date): Date {

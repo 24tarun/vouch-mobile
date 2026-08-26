@@ -4,6 +4,7 @@ let mockPlatformOS = 'ios';
 let mockAppStateCurrent: 'active' | 'background' = 'active';
 let mockReminders: any[] = [];
 let mockTasks: any[] = [];
+let mockStaleInstances: any[] = [];
 let mockProfile: any = { notification_sound_key: 'default' };
 
 const mockScheduleNotificationAsync = jest.fn();
@@ -21,6 +22,7 @@ const mockPushTokenUpsert = jest.fn();
 const mockPushTokenDelete = jest.fn();
 const mockPushTokenDeleteEq = jest.fn();
 const mockPushTokenDeleteIs = jest.fn();
+const mockPushTokenDeleteIn = jest.fn();
 const mockResolveUserClientInstanceId = jest.fn();
 const mockClaimUpsert = jest.fn();
 const mockClaimDeleteNot = jest.fn();
@@ -123,6 +125,17 @@ jest.mock('@/lib/supabase', () => ({
         };
       }
 
+      if (table === 'user_client_instances') {
+        // select('id').eq().eq().neq().lt() — stale sibling install lookup
+        const builder: any = {
+          select: jest.fn(() => builder),
+          eq: jest.fn(() => builder),
+          neq: jest.fn(() => builder),
+          lt: jest.fn(async () => ({ data: mockStaleInstances, error: null })),
+        };
+        return builder;
+      }
+
       if (table === 'reminder_device_claims') {
         // delete().eq().eq().not()  — release everything not still armed
         // delete().eq().in()        — release one task's reminders
@@ -160,6 +173,7 @@ const {
   registerForPushNotificationsAsync,
   shouldSuppressLocalReminderBackupAsync,
   syncLocalReminderNotificationsAsync,
+  wasReminderAlreadyDeliveredLocallyAsync,
 } = notifications;
 
 function futureIso(minutesFromNow: number) {
@@ -224,10 +238,13 @@ beforeEach(async () => {
   mockGetExpoPushTokenAsync.mockResolvedValue({ data: 'ExponentPushToken[current-token]' });
   mockResolveUserClientInstanceId.mockResolvedValue('client-instance-1');
   mockPushTokenUpsert.mockResolvedValue({ error: null });
+  mockStaleInstances = [];
   mockPushTokenDeleteIs.mockResolvedValue({ error: null });
+  mockPushTokenDeleteIn.mockResolvedValue({ error: null });
   mockPushTokenDeleteEq.mockImplementation(() => ({
     eq: mockPushTokenDeleteEq,
     is: mockPushTokenDeleteIs,
+    in: mockPushTokenDeleteIn,
   }));
   mockPushTokenDelete.mockImplementation(() => ({
     eq: mockPushTokenDeleteEq,
@@ -1141,4 +1158,157 @@ test('releases claims for every task sharing a cancelled aggregate alarm', async
   const released = mockClaimDeleteIn.mock.calls.at(-1);
   expect(released?.[0]).toBe('reminder_id');
   expect([...released?.[1]].sort()).toEqual(['r1', 'r2']);
+});
+
+test('prunes push tokens of stale sibling installs on registration', async () => {
+  mockStaleInstances = [{ id: 'stale-instance-1' }, { id: 'stale-instance-2' }];
+
+  await registerForPushNotificationsAsync('user-1');
+
+  // A previous install's token row still routes pushes to this same phone; the
+  // reminder cron excludes only the live install's claims, so the zombie row
+  // is what turns every reminder into a duplicate.
+  expect(mockPushTokenDeleteIn).toHaveBeenCalledWith(
+    'user_client_instance_id',
+    ['stale-instance-1', 'stale-instance-2'],
+  );
+});
+
+test('leaves live sibling devices alone on registration', async () => {
+  mockStaleInstances = [];
+
+  await registerForPushNotificationsAsync('user-1');
+
+  expect(mockPushTokenDeleteIn).not.toHaveBeenCalled();
+});
+
+test('recognises a remote copy of a reminder this device already fired', async () => {
+  const firedAt = new Date(Date.now() - 60 * 1000).toISOString();
+  await AsyncStorage.setItem(FINGERPRINT_MAP_KEY, JSON.stringify({
+    'expo|reminder-1': JSON.stringify({
+      source: 'DEFAULT_DEADLINE_DUE',
+      reminders: [{ id: 'reminder-1', taskId: 'task-1', reminderAt: firedAt, alarmEnabled: false }],
+    }),
+  }));
+
+  const remoteData = {
+    kind: 'DEADLINE_FINAL_CALL',
+    category: 'DEADLINE_REMINDER',
+    localBackupKey: 'reminder-1',
+    reminder_id: 'reminder-1',
+    reminder_at: firedAt,
+  };
+
+  expect(await wasReminderAlreadyDeliveredLocallyAsync(remoteData)).toBe(true);
+});
+
+test('does not suppress a remote reminder this device never armed', async () => {
+  const firedAt = new Date(Date.now() - 60 * 1000).toISOString();
+
+  const remoteData = {
+    kind: 'DEADLINE_FINAL_CALL',
+    category: 'DEADLINE_REMINDER',
+    localBackupKey: 'reminder-9',
+    reminder_id: 'reminder-9',
+    reminder_at: firedAt,
+  };
+
+  expect(await wasReminderAlreadyDeliveredLocallyAsync(remoteData)).toBe(false);
+});
+
+test('does not suppress a remote reminder whose local copy has not fired yet', async () => {
+  const fireAt = futureIso(10);
+  await AsyncStorage.setItem(FINGERPRINT_MAP_KEY, JSON.stringify({
+    'expo|reminder-1': JSON.stringify({
+      source: 'DEFAULT_DEADLINE_DUE',
+      reminders: [{ id: 'reminder-1', taskId: 'task-1', reminderAt: fireAt, alarmEnabled: false }],
+    }),
+  }));
+
+  const remoteData = {
+    kind: 'DEADLINE_FINAL_CALL',
+    category: 'DEADLINE_REMINDER',
+    localBackupKey: 'reminder-1',
+    reminder_id: 'reminder-1',
+    reminder_at: fireAt,
+  };
+
+  expect(await wasReminderAlreadyDeliveredLocallyAsync(remoteData)).toBe(false);
+});
+
+test('matches an aggregate remote push against a locally fired aggregate schedule', async () => {
+  const firedAtDate = new Date(Date.now() - 60 * 1000);
+  firedAtDate.setUTCSeconds(0, 0);
+  const firedAt = firedAtDate.toISOString();
+  const aggregateKey = `aggregate|DEFAULT_DEADLINE_DUE|${firedAt}`;
+  await AsyncStorage.setItem(FINGERPRINT_MAP_KEY, JSON.stringify({
+    [`alarm|${aggregateKey}`]: JSON.stringify({
+      source: 'DEFAULT_DEADLINE_DUE',
+      reminders: [
+        { id: 'r1', taskId: 'task-1', reminderAt: firedAt, alarmEnabled: true },
+        { id: 'r2', taskId: 'task-2', reminderAt: firedAt, alarmEnabled: true },
+      ],
+    }),
+  }));
+
+  const remoteData = {
+    kind: 'DEADLINE_FINAL_CALL',
+    category: 'DEADLINE_REMINDER',
+    aggregate: true,
+    localBackupKey: aggregateKey,
+    reminderIds: ['r1', 'r2'],
+    reminderAt: firedAt,
+  };
+
+  expect(await wasReminderAlreadyDeliveredLocallyAsync(remoteData)).toBe(true);
+});
+
+test('shows an aggregate remote push when only some of its reminders fired locally', async () => {
+  const firedAtDate = new Date(Date.now() - 60 * 1000);
+  firedAtDate.setUTCSeconds(0, 0);
+  const firedAt = firedAtDate.toISOString();
+  // Only r1 was armed on this device; r2 was created from another client.
+  await AsyncStorage.setItem(FINGERPRINT_MAP_KEY, JSON.stringify({
+    'expo|r1': JSON.stringify({
+      source: 'DEFAULT_DEADLINE_DUE',
+      reminders: [{ id: 'r1', taskId: 'task-1', reminderAt: firedAt, alarmEnabled: false }],
+    }),
+  }));
+
+  const remoteData = {
+    kind: 'DEADLINE_FINAL_CALL',
+    category: 'DEADLINE_REMINDER',
+    aggregate: true,
+    localBackupKey: `aggregate|DEFAULT_DEADLINE_DUE|${firedAt}`,
+    reminderIds: ['r1', 'r2'],
+    reminderAt: firedAt,
+  };
+
+  // Suppressing here would silently swallow r2's only notification.
+  expect(await wasReminderAlreadyDeliveredLocallyAsync(remoteData)).toBe(false);
+});
+
+test('does not suppress a remote push for a reminder that was moved after this device armed it', async () => {
+  // Armed locally for the OLD time (still in the future); the reminder was
+  // moved earlier from another client and the remote push fires now.
+  const localFireAt = futureIso(60);
+  const remoteFireAt = new Date(Date.now() - 60 * 1000).toISOString();
+  await AsyncStorage.setItem(FINGERPRINT_MAP_KEY, JSON.stringify({
+    'expo|reminder-1': JSON.stringify({
+      source: 'DEFAULT_DEADLINE_DUE',
+      reminders: [{ id: 'reminder-1', taskId: 'task-1', reminderAt: localFireAt, alarmEnabled: false }],
+    }),
+  }));
+
+  const remoteData = {
+    kind: 'DEADLINE_FINAL_CALL',
+    category: 'DEADLINE_REMINDER',
+    localBackupKey: 'reminder-1',
+    reminder_id: 'reminder-1',
+    reminder_at: remoteFireAt,
+  };
+
+  // The local copy has NOT fired (it is armed for later); the remote push is
+  // the only notification the user will get for the new time.
+  expect(await wasReminderAlreadyDeliveredLocallyAsync(remoteData)).toBe(false);
 });

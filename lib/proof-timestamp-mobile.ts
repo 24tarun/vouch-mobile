@@ -1,7 +1,7 @@
 import type { ImagePickerAsset } from 'expo-image-picker';
 
 export type ProofOrigin = 'CAMERA' | 'LIBRARY' | 'UNKNOWN';
-export type ProofTimestampSource =
+type ProofTimestampSource =
   | 'CAMERA_CAPTURE'
   | 'EXIF'
   | 'EMBEDDED_METADATA'
@@ -18,7 +18,7 @@ export type ProofCaptureAsset = ImagePickerAsset & {
   proofCaptureLicense?: string | null;
 };
 
-export interface ProofTimestampMetadata {
+interface ProofTimestampMetadata {
   timestampAt: string;
   timestampSource: Exclude<ProofTimestampSource, 'UNKNOWN'>;
   origin: ProofOrigin;

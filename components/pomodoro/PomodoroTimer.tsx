@@ -12,7 +12,7 @@ import { type Colors, radius, spacing, typography } from '@/lib/theme';
 import { useTheme } from '@/lib/ThemeContext';
 import type { PomoSession } from '@/lib/types';
 
-export interface PomodoroTimerProps {
+interface PomodoroTimerProps {
   session: PomoSession;
   taskTitle: string;
   onMinimize: () => void;

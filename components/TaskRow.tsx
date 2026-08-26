@@ -41,7 +41,7 @@ export interface TaskRowData {
 
 export type TaskCompletionIntentResult = 'accepted' | 'blocked' | 'proof-required';
 
-export interface TaskRowProps {
+interface TaskRowProps {
   task: TaskRowData;
   variant?: 'default' | 'future-muted';
   onCompletionIntent?: (task: TaskRowData) => TaskCompletionIntentResult;

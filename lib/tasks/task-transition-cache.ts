@@ -55,7 +55,7 @@ export type TaskCommandResult =
     }
   | { success: false; code: TaskCommandErrorCode; message: string };
 
-export type TaskCacheSnapshot = [QueryKey, unknown][];
+type TaskCacheSnapshot = [QueryKey, unknown][];
 
 const FINAL_PROOF_CLEARING_STATUSES = new Set<TaskStatus>([
   'ACCEPTED', 'AUTO_ACCEPTED', 'AI_ACCEPTED', 'DENIED', 'MISSED',

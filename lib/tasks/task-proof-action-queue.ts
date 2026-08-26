@@ -9,7 +9,7 @@ interface TaskProofQueueItem {
   resolveDone: () => void;
 }
 
-export interface TaskProofQueueEnqueueResult {
+interface TaskProofQueueEnqueueResult {
   accepted: boolean;
   numberAhead: number;
   done: Promise<void>;

@@ -84,13 +84,13 @@ interface TaskProofCaptureLicenseResponse extends TaskProofSimpleResponse {
   expiresAt?: string;
 }
 
-export type TaskProofUploadResult = ProofUploadSuccess | ProofUploadFailure;
-export type TaskProofRemoveResult = { success: true } | { success: false; error: string };
-export type TaskProofPurgeResult = { success: true } | { success: false; error: string };
-export type QueueAiEvalResult =
+type TaskProofUploadResult = ProofUploadSuccess | ProofUploadFailure;
+type TaskProofRemoveResult = { success: true } | { success: false; error: string };
+type TaskProofPurgeResult = { success: true } | { success: false; error: string };
+type QueueAiEvalResult =
   | { success: true }
   | { success: false; error: string; code?: string; quota?: AiVoucherQuota };
-export type RectificationNotificationKind =
+type RectificationNotificationKind =
   | 'REQUESTED'
   | 'UPDATED'
   | 'CANCELLED'
@@ -393,37 +393,6 @@ export async function purgeTaskProofForFinalState(taskId: string): Promise<TaskP
 
   if (!data?.success) {
     return { success: false, error: data?.error || 'Could not purge proof for final state.' };
-  }
-
-  return { success: true };
-}
-
-export async function queueAiEvalForTask(taskId: string): Promise<QueueAiEvalResult> {
-  const { data, error } = await invokeTaskProofFunction<TaskProofSimpleResponse>({
-    action: 'queue-ai-eval',
-    taskId,
-  });
-
-  if (error) {
-    const payload = invokeErrorPayload(error);
-    if (payload?.code === 'AI_QUOTA_EXHAUSTED' && payload.quota) {
-      return {
-        success: false,
-        code: payload.code,
-        quota: payload.quota,
-        error: formatAiVoucherQuotaExhaustedMessage(payload.quota),
-      };
-    }
-    return {
-      success: false,
-      error: await invokeErrorMessage(error),
-      code: payload?.code,
-      quota: payload?.quota,
-    };
-  }
-
-  if (!data?.success) {
-    return { success: false, error: data?.error || 'Could not queue AI evaluation.' };
   }
 
   return { success: true };

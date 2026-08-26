@@ -36,6 +36,14 @@ const MAX_LOCAL_SCHEDULED_NOTIFICATIONS = 60;
 // that a device which stops syncing hands delivery back to push quickly.
 const REMINDER_CLAIM_LEASE_MS = 10 * 60 * 1000;
 
+// A vouch-mobile install that has not been opened in this long is treated as a
+// dead sibling install (reinstall, dev build, wiped device) and its push token
+// is pruned. Any install actually in use refreshes last_seen_at on launch.
+// Deliberate trade-off: catches reinstall zombies fast, at the cost that a
+// secondary device untouched for over a week goes push-silent until its next
+// open re-registers it.
+const STALE_SIBLING_INSTANCE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 type ReminderRow = {
   id: string;
   parent_task_id: string;
@@ -158,6 +166,15 @@ if (!TaskManager.isTaskDefined(REMOTE_REMINDER_DELIVERY_TASK)) {
 
     if (await handleReminderInvalidationAsync(data)) return;
 
+    // A late remote copy of a reminder this device already fired must not tear
+    // down the delivered local notification sitting in the tray — ack it so
+    // sync will not re-arm it, and leave the tray alone. (The remote banner
+    // itself already showed; iOS gives us no way to suppress it here.)
+    if (await wasReminderAlreadyDeliveredLocallyAsync(data)) {
+      await acknowledgeRemoteReminderBackupKeysAsync(getReminderBackupKeysFromData(data));
+      return;
+    }
+
     await recordRemoteReminderDeliveryAsync(data);
   });
 }
@@ -247,6 +264,19 @@ Notifications.setNotificationHandler({
     }
 
     if (await shouldSuppressLocalReminderBackupAsync(data)) {
+      return {
+        shouldShowBanner: false,
+        shouldShowList: false,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+      };
+    }
+
+    // A remote copy of a reminder this device already fired locally must not
+    // present a second banner. Ack it (so sync will not re-arm it) but leave
+    // the delivered local notification in the tray instead of cancelling it.
+    if (await wasReminderAlreadyDeliveredLocallyAsync(data)) {
+      await acknowledgeRemoteReminderBackupKeysAsync(getReminderBackupKeysFromData(data));
       return {
         shouldShowBanner: false,
         shouldShowList: false,
@@ -586,24 +616,91 @@ export async function cancelLocalReminderNotificationsForTaskAsync(taskId: strin
   return canceled;
 }
 
-export async function recordRemoteReminderDeliveryAsync(data: unknown): Promise<boolean> {
-  if (!isReminderRemoteDeliveryData(data)) return false;
-
+function getReminderBackupKeysFromData(data: unknown): string[] {
   const localBackupKey = getLocalBackupKeyFromData(data);
-  if (!localBackupKey) return false;
-
-  const backupKeys = Array.from(new Set([
+  if (!localBackupKey) return [];
+  return Array.from(new Set([
     localBackupKey,
     ...getReminderIdsFromData(data),
   ]));
+}
+
+async function acknowledgeRemoteReminderBackupKeysAsync(backupKeys: string[]): Promise<void> {
+  if (backupKeys.length === 0) return;
   const nowMs = Date.now();
   const ackMap = await readRemoteReminderDeliveryAcksAsync(nowMs);
   for (const backupKey of backupKeys) {
     ackMap[backupKey] = nowMs;
   }
   await writeRemoteReminderDeliveryAcksAsync(ackMap);
+}
+
+export async function recordRemoteReminderDeliveryAsync(data: unknown): Promise<boolean> {
+  if (!isReminderRemoteDeliveryData(data)) return false;
+
+  const backupKeys = getReminderBackupKeysFromData(data);
+  if (backupKeys.length === 0) return false;
+
+  await acknowledgeRemoteReminderBackupKeysAsync(backupKeys);
   await cancelLocalReminderBackupsAsync(backupKeys);
   return true;
+}
+
+/**
+ * True when this device's own OS scheduler already fired a local copy of
+ * everything a remote push is carrying.
+ *
+ * Claims normally stop the server from pushing to this install at all, but the
+ * server deliberately fails open (a missed final call is worse than a
+ * duplicate), so a late push can still arrive after the local copy fired. The
+ * armed-schedule fingerprints persist until the next sync, which makes them a
+ * record of what this device scheduled — and each fingerprint carries the
+ * schedule's own fire time, which is the authority on whether it has *fired*
+ * (the remote payload's timestamp can disagree when a reminder was moved on
+ * another client while this device was offline).
+ *
+ * Every reminder in the push must be covered: an aggregate that bundles one
+ * reminder this device fired with one it never armed still has to be shown,
+ * or the un-armed reminder is silently swallowed.
+ */
+export async function wasReminderAlreadyDeliveredLocallyAsync(data: unknown): Promise<boolean> {
+  if (!isReminderRemoteDeliveryData(data)) return false;
+
+  const localBackupKey = getLocalBackupKeyFromData(data);
+  if (!localBackupKey) return false;
+
+  const reminderIds = getReminderIdsFromData(data);
+  // Solo pushes carry the reminder id as the backup key; aggregates list ids.
+  const requiredIds = reminderIds.length > 0 ? reminderIds : [localBackupKey];
+
+  const fingerprintMap = await readLocalReminderFingerprintMapAsync();
+  const locallyFiredAtMsById = new Map<string, number>();
+
+  for (const rawFingerprint of Object.values(fingerprintMap)) {
+    let parsed: { reminders?: { id?: unknown; reminderAt?: unknown }[] };
+    try {
+      parsed = JSON.parse(rawFingerprint);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed.reminders)) continue;
+    for (const reminder of parsed.reminders) {
+      if (typeof reminder.id !== 'string' || typeof reminder.reminderAt !== 'string') continue;
+      const fireAtMs = new Date(reminder.reminderAt).getTime();
+      if (!Number.isFinite(fireAtMs)) continue;
+      const existing = locallyFiredAtMsById.get(reminder.id);
+      locallyFiredAtMsById.set(
+        reminder.id,
+        existing === undefined ? fireAtMs : Math.min(existing, fireAtMs),
+      );
+    }
+  }
+
+  const nowMs = Date.now();
+  return requiredIds.every((reminderId) => {
+    const localFireAtMs = locallyFiredAtMsById.get(reminderId);
+    return localFireAtMs !== undefined && localFireAtMs <= nowMs;
+  });
 }
 
 export async function shouldSuppressLocalReminderBackupAsync(data: unknown): Promise<boolean> {
@@ -1313,6 +1410,60 @@ export async function syncLocalReminderNotificationsAsync(userId: string): Promi
 }
 
 /**
+ * Deletes push-token rows left behind by earlier installs of this app.
+ *
+ * A reinstall (or a dev build alongside a store build) mints a fresh client
+ * instance and a fresh push token, but the previous install's token row stays
+ * behind — and its old APNs token can keep routing to this same physical
+ * phone. That row holds no reminder claims, so the reminder cron "correctly"
+ * excludes the live install and still pushes to the zombie one: the user gets
+ * the punctual local notification plus a late remote duplicate. Any install
+ * actually in use refreshes `last_seen_at` on every launch, so pruning by
+ * staleness can never silence a genuinely active second device.
+ */
+async function pruneStaleSiblingPushTokensAsync(
+  userId: string,
+  currentInstanceId: string,
+): Promise<void> {
+  try {
+    const staleBeforeIso = new Date(Date.now() - STALE_SIBLING_INSTANCE_MAX_AGE_MS).toISOString();
+    const { data, error } = await supabase
+      .from('user_client_instances')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('client_name', 'vouch-mobile')
+      .neq('id', currentInstanceId)
+      .lt('last_seen_at', staleBeforeIso);
+
+    if (error) {
+      console.warn('[notifications] failed to look up stale sibling installs:', error.message);
+      return;
+    }
+
+    const staleInstanceIds = ((data as { id: string }[] | null) ?? []).map((row) => row.id);
+    if (staleInstanceIds.length === 0) return;
+
+    const { error: deleteError } = await supabase
+      .from('expo_push_tokens')
+      .delete()
+      .eq('user_id', userId)
+      .in('user_client_instance_id', staleInstanceIds);
+
+    if (deleteError) {
+      console.warn('[notifications] failed to prune stale sibling push tokens:', deleteError.message);
+      return;
+    }
+
+    console.log('[notifications] pruned stale sibling push tokens:', {
+      userId,
+      staleInstanceIds,
+    });
+  } catch (err) {
+    console.warn('[notifications] failed to prune stale sibling push tokens:', err);
+  }
+}
+
+/**
  * Requests push-notification permission, retrieves the Expo push token, and
  * upserts it into `expo_push_tokens` for the given user.
  *
@@ -1349,7 +1500,10 @@ export async function registerForPushNotificationsAsync(
         userClientInstanceId,
         updatedAt,
       });
-      if (handled) return;
+      if (handled) {
+        await pruneStaleSiblingPushTokensAsync(userId, userClientInstanceId);
+        return;
+      }
     }
 
     await upsertLegacyPushTokenAsync(userId, token, updatedAt);

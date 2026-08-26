@@ -1,4 +1,4 @@
-export interface AvatarCropLayout {
+interface AvatarCropLayout {
   sourceWidth: number;
   sourceHeight: number;
   cropSize: number;
@@ -7,13 +7,13 @@ export interface AvatarCropLayout {
   baseHeight: number;
 }
 
-export interface AvatarCropTransform {
+interface AvatarCropTransform {
   zoom: number;
   translateX: number;
   translateY: number;
 }
 
-export interface AvatarCropRect {
+interface AvatarCropRect {
   originX: number;
   originY: number;
   width: number;

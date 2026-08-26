@@ -8,7 +8,7 @@ interface PrefetchJob {
   resolve: () => void;
 }
 
-export interface TaskDetailPrefetcher {
+interface TaskDetailPrefetcher {
   prefetch: (taskId: string) => Promise<void>;
 }
 

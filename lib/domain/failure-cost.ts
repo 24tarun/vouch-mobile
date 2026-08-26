@@ -1,6 +1,6 @@
 import type { Currency } from '@/lib/types';
 
-export interface FailureCostBounds {
+interface FailureCostBounds {
   minMajor: number;
   maxMajor: number;
   minCents: number;

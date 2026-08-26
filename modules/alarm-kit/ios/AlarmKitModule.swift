@@ -275,7 +275,12 @@ private final class AlarmKitManager {
     }
     let presentation = AlarmPresentation(
       alert: AlarmPresentation.Alert(
-        title: LocalizedStringResource(String.LocalizationValue(alarmTitle)),
+        // Build via string interpolation, not String.LocalizationValue(alarmTitle),
+        // so the user-supplied title is treated as verbatim data rather than a
+        // localization *key* -- a title containing "%" (e.g. "Finish 50% of the
+        // report") would otherwise render garbled or trap. See
+        // code-review/02-correctness-findings.md #6.
+        title: LocalizedStringResource("\(alarmTitle)"),
         stopButton: AlarmButton(text: "Dismiss", textColor: .white, systemImageName: "xmark"),
         secondaryButton: AlarmButton(text: "Open Vouch", textColor: .cyan, systemImageName: "arrow.up.forward"),
         secondaryButtonBehavior: .custom

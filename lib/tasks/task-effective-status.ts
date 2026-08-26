@@ -1,8 +1,8 @@
 import type { TaskStatus } from '@/lib/types';
 
-export const DEADLINE_MISSED_PROJECTION_DELAY_MS = 60_000;
+const DEADLINE_MISSED_PROJECTION_DELAY_MS = 60_000;
 
-export interface DeadlineStatusTask {
+interface DeadlineStatusTask {
   status?: string | null;
   deadline?: string | null;
 }

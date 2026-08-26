@@ -66,7 +66,7 @@ function toPastRowData(row: RawTask): TaskRowData {
   };
 }
 
-export interface TaskBuckets {
+interface TaskBuckets {
   dueSoonTasks: TaskRowData[];
   futureTasks: TaskRowData[];
   pastTasks: TaskRowData[];

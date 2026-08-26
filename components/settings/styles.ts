@@ -41,41 +41,6 @@ const makeStyles = (colors: Colors) => StyleSheet.create({
   },
 
   // Account card
-  accountContent: {
-    gap: spacing.md,
-  },
-  accountIdentityRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing.md,
-  },
-  accountIdentityMeta: {
-    flex: 1,
-    paddingTop: 2,
-    gap: 4,
-  },
-  accountIdentityTitle: {
-    fontSize: typography.base,
-    color: colors.text,
-    fontWeight: typography.semibold,
-  },
-  accountIdentitySub: {
-    fontSize: typography.sm,
-    color: colors.textMuted,
-  },
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: colors.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: {
-    fontSize: typography.md,
-    fontWeight: typography.bold,
-    color: colors.text,
-  },
   profilePictureRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -111,18 +76,6 @@ const makeStyles = (colors: Colors) => StyleSheet.create({
     color: colors.accentCyan,
     fontSize: typography.sm,
     fontWeight: typography.semibold,
-  },
-  readOnlyField: {
-    minHeight: 46,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    backgroundColor: 'transparent',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-  },
-  readOnlyFieldText: {
-    fontSize: typography.base,
-    color: colors.text,
   },
 
   signedInText: {
@@ -186,20 +139,6 @@ const makeStyles = (colors: Colors) => StyleSheet.create({
     fontWeight: typography.normal,
     flexShrink: 1,
   },
-  manageFriendsRow: {
-    minHeight: 48,
-    paddingHorizontal: spacing.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  manageFriendsRowText: {
-    fontSize: typography.base,
-    color: colors.text,
-    fontWeight: typography.medium,
-  },
   settingsBlock: {
     gap: spacing.sm,
     paddingVertical: spacing.xs,
@@ -220,9 +159,6 @@ const makeStyles = (colors: Colors) => StyleSheet.create({
   defaultsContent: {
     // no gap — separator lines handle spacing
   },
-  defaultsField: {
-    gap: spacing.sm,
-  },
   friendSearchRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -240,26 +176,6 @@ const makeStyles = (colors: Colors) => StyleSheet.create({
     fontSize: typography.base,
     paddingVertical: 0,
   },
-  defaultsLabel: {
-    fontSize: typography.sm,
-    color: colors.textMuted,
-    fontWeight: typography.medium,
-  },
-  selectButton: {
-    minHeight: 48,
-    paddingHorizontal: spacing.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  selectLabel: {
-    color: colors.text,
-    fontSize: typography.base,
-    flex: 1,
-    paddingRight: spacing.sm,
-  },
   textInput: {
     minHeight: 48,
     paddingHorizontal: spacing.md,
@@ -267,28 +183,6 @@ const makeStyles = (colors: Colors) => StyleSheet.create({
     fontSize: typography.base,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
-  },
-  usernameInlineField: {
-    minHeight: 48,
-    paddingHorizontal: spacing.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  usernameInlineLabel: {
-    fontSize: typography.base,
-    color: colors.textMuted,
-    fontWeight: typography.medium,
-  },
-  usernameInlineInput: {
-    flex: 1,
-    minWidth: 0,
-    color: colors.text,
-    fontSize: typography.base,
-    textAlign: 'right',
-    paddingVertical: 0,
   },
   inlineField: {
     minHeight: 48,
@@ -540,21 +434,6 @@ const makeStyles = (colors: Colors) => StyleSheet.create({
     alignItems: 'center',
     gap: spacing.md,
     flex: 1,
-  },
-  friendAvatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface2,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-  },
-  friendAvatarText: {
-    color: colors.text,
-    fontSize: typography.sm,
-    fontWeight: typography.semibold,
   },
   friendText: {
     flex: 1,

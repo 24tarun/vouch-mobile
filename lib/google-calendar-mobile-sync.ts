@@ -1,6 +1,6 @@
 import { supabase } from '@/lib/supabase';
 
-export type GoogleCalendarEnqueueSkipReason =
+type GoogleCalendarEnqueueSkipReason =
   | 'task_not_event'
   | 'google_not_connected'
   | 'app_to_google_disabled'
@@ -20,7 +20,7 @@ interface GoogleCalendarDispatchResponse {
   runId?: string | null;
 }
 
-export type GoogleCalendarMobileSyncResult =
+type GoogleCalendarMobileSyncResult =
   | { status: 'dispatched'; message: null }
   | { status: 'skipped'; message: string | null; reason: GoogleCalendarEnqueueSkipReason }
   | { status: 'warning'; message: string };
@@ -199,10 +199,6 @@ async function syncGoogleCalendarTaskAfterUpsert(
 
 export function syncGoogleCalendarTaskAfterCreate(taskId: string): Promise<GoogleCalendarMobileSyncResult> {
   return syncGoogleCalendarTaskAfterUpsert(taskId, 'created');
-}
-
-export function syncGoogleCalendarTaskAfterSurrender(taskId: string): Promise<GoogleCalendarMobileSyncResult> {
-  return syncGoogleCalendarTaskAfterUpsert(taskId, 'surrendered');
 }
 
 export async function syncGoogleCalendarTaskAfterDelete(

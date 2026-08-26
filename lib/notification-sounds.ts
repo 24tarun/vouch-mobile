@@ -1,6 +1,6 @@
 export type NotificationSoundKey = 'default' | 'tone_01' | 'tone_02' | 'tone_03';
 
-export interface NotificationSoundConfig {
+interface NotificationSoundConfig {
   key: NotificationSoundKey;
   label: string;
   soundFileName: 'default' | `${string}.wav`;

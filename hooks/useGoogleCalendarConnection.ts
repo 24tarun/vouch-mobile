@@ -3,7 +3,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/hooks/useAuth';
 import { isGoogleEventColorId, type GoogleEventColorId } from '@/lib/task-title-parser';
 
-export interface GoogleCalendarConnectionData {
+interface GoogleCalendarConnectionData {
   connected: boolean;
   accountEmail: string | null;
   selectedCalendarId: string | null;

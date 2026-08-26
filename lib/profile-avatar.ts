@@ -10,7 +10,7 @@ import {
 } from '@/lib/avatar';
 import { supabase } from '@/lib/supabase';
 
-export type ProfileAvatarResult =
+type ProfileAvatarResult =
   | { success: true; avatarPath: string | null }
   | { success: false; error: string };
 

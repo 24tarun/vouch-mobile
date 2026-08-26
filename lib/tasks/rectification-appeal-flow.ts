@@ -1,4 +1,4 @@
-export type RectificationAppealFlowResult =
+type RectificationAppealFlowResult =
   | 'submitted'
   | 'proof-upload-failed'
   | 'appeal-submit-failed';

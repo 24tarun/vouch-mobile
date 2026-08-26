@@ -10,7 +10,7 @@ interface CompletionTaskSnapshot {
   subtaskCompleted?: number;
 }
 
-export type TaskCompletionDecision =
+type TaskCompletionDecision =
   | { result: 'accepted' }
   | { result: 'proof-required' }
   | { result: 'blocked'; reason: 'optimistic' | 'busy' | 'incomplete-subtasks' };

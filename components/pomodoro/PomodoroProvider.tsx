@@ -140,6 +140,18 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
           const startedLocally = locallyStartedSessionIdRef.current === nextSessionId;
           setMinimized(!startedLocally);
         }
+
+        // The Supabase session (and its refresh token) is re-fetched every time
+        // this function runs, which rotates the refresh token well before the
+        // native exit-request blob would naturally get re-armed. Re-arm here,
+        // on the same cadence, so the tokens the native side holds at kill
+        // time are never more than one refresh cycle stale. See
+        // code-review/02-correctness-findings.md #3.
+        try {
+          await armOwnedPomoExitRequest(sessionData.id);
+        } catch (armError) {
+          console.warn('Failed to re-arm pomo exit request after session refresh', armError);
+        }
       } else {
         setSession(null);
         setTaskTitle(null);

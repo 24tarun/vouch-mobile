@@ -4,7 +4,7 @@ import { useMemo } from 'react';
 import { useTheme } from '@/lib/ThemeContext';
 import { type Colors, typography } from '@/lib/theme';
 
-export interface SegmentedControlItem {
+interface SegmentedControlItem {
   key: string;
   label: string;
   badgeCount?: number;

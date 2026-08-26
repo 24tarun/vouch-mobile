@@ -4,10 +4,8 @@ import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/lib/supabase';
 import { queryKeys } from '@/lib/query/keys';
 import { useRealtimeInvalidation } from '@/lib/query/useRealtimeInvalidation';
-import type { Currency } from '@/lib/types';
 
-export type CurrencyCode = Currency;
-export type LedgerEntryKind =
+type LedgerEntryKind =
   | 'failure'
   | 'denied'
   | 'missed'
@@ -17,7 +15,7 @@ export type LedgerEntryKind =
   | 'voucher_timeout_penalty'
   | 'other';
 
-export interface LedgerEntryRowData {
+interface LedgerEntryRowData {
   id: string;
   taskId: string | null;
   periodId: string;
@@ -40,7 +38,7 @@ export interface LedgerMonth {
   entries: LedgerEntryRowData[];
 }
 
-export interface LedgerData {
+interface LedgerData {
   currentMonth: LedgerMonth;
   previousMonths: LedgerMonth[];
 }

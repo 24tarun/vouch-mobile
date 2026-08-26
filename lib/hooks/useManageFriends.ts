@@ -21,7 +21,7 @@ import {
   normalizeAiUsername,
 } from '@/lib/constants/ai-profile';
 
-export type RelationshipAction = 'send' | 'accept' | 'reject' | 'remove' | 'block' | 'withdraw';
+type RelationshipAction = 'send' | 'accept' | 'reject' | 'remove' | 'block' | 'withdraw';
 
 function buildUserSummaryFromCandidate(candidate: SearchCandidate): UserSummary {
   return {

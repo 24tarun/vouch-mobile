@@ -3,5 +3,16 @@
   "ignoreFiles": [
     "babel.config.js",
     "metro.config.js"
+  ],
+  "ignore": [
+    "plugins/withAlarmKit.js",
+    "plugins/withSceneLifecycle.js",
+    "supabase/functions/task-proof-upload/index.ts",
+    "supabase/functions/ledger-till-date/index.ts"
+  ],
+  "ignoreDependencies": [
+    "alarm-kit",
+    "pomo-lifecycle",
+    "babel-preset-expo"
   ]
 }

@@ -332,7 +332,7 @@ export default function LedgerScreen() {
             </View>
 
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>{month.label}</Text>
+              <Text style={styles.sectionTitle} numberOfLines={1} adjustsFontSizeToFit>{month.label}</Text>
               <TouchableOpacity
                 style={styles.ledgerRequestButton}
                 onPress={() => { void handleRequestCurrentMonthLedger(); }}
@@ -344,7 +344,7 @@ export default function LedgerScreen() {
                 {requestingLedgerSummary ? (
                   <ActivityIndicator size="small" color={colors.text} />
                 ) : (
-                  <Text style={styles.ledgerRequestButtonLabel}>Request Current Month Ledger</Text>
+                  <Text style={styles.ledgerRequestButtonLabel} numberOfLines={1}>Request ledger</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -462,7 +462,6 @@ const makeStyles = (colors: Colors, isDark = true) => StyleSheet.create({
   },
   summaryGrid: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
     rowGap: spacing.xl,
     columnGap: spacing.md,
     marginBottom: spacing.xl,
@@ -491,27 +490,34 @@ const makeStyles = (colors: Colors, isDark = true) => StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
   },
   sectionTitle: {
-    fontSize: 25,
+    flex: 1,
+    minWidth: 0,
+    fontSize: 22,
     color: colors.textMuted,
     fontWeight: typography.semibold,
     letterSpacing: -0.6,
   },
   ledgerRequestButton: {
+    flexShrink: 0,
     borderWidth: 1,
     borderColor: colors.borderStrong,
     backgroundColor: colors.surface2,
     borderRadius: 999,
     minHeight: 34,
     paddingHorizontal: 12,
+    paddingVertical: spacing.xs,
     alignItems: 'center',
     justifyContent: 'center',
   },
   ledgerRequestButtonLabel: {
+    flexShrink: 1,
+    textAlign: 'center',
     color: colors.text,
     fontSize: 12,
     fontWeight: typography.medium,

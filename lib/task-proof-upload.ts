@@ -73,6 +73,7 @@ interface TaskProofSimpleResponse {
   error?: string;
   code?: string;
   quota?: AiVoucherQuota;
+  status?: 'ACTIVE' | 'POSTPONED' | null;
 }
 
 interface TaskProofCaptureStartResponse extends TaskProofSimpleResponse {
@@ -85,7 +86,9 @@ interface TaskProofCaptureLicenseResponse extends TaskProofSimpleResponse {
 }
 
 type TaskProofUploadResult = ProofUploadSuccess | ProofUploadFailure;
-type TaskProofRemoveResult = { success: true } | { success: false; error: string };
+type TaskProofRemoveResult =
+  | { success: true; status?: 'ACTIVE' | 'POSTPONED' | null }
+  | { success: false; error: string; status?: 'ACTIVE' | 'POSTPONED' | null };
 type TaskProofPurgeResult = { success: true } | { success: false; error: string };
 type QueueAiEvalResult =
   | { success: true }
@@ -486,7 +489,7 @@ export async function removeCurrentTaskProofAsset(taskId: string): Promise<TaskP
     return { success: false, error: data?.error || 'Could not remove proof.' };
   }
 
-  return { success: true };
+  return { success: true, status: data.status ?? null };
 }
 
 export async function uploadTaskProofAsset(taskId: string, asset: ProofCaptureAsset): Promise<TaskProofUploadResult> {

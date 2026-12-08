@@ -31,6 +31,7 @@ interface ProofCaptureModalProps {
   onClose: () => void;
   onAssetPicked: (asset: ProofCaptureAsset) => Promise<void> | void;
   deadlineAttestationTaskId?: string;
+  taskTitle?: string;
 }
 
 const MAX_VIDEO_SECONDS = 15;
@@ -42,6 +43,7 @@ export function ProofCaptureModal({
   onClose,
   onAssetPicked,
   deadlineAttestationTaskId,
+  taskTitle,
 }: ProofCaptureModalProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
@@ -327,6 +329,7 @@ export function ProofCaptureModal({
     <View style={styles.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         <Pressable style={styles.sheet} onPress={() => {}}>
+          {taskTitle && <Text numberOfLines={2} style={{ color: colors.text, fontSize: typography.base, fontWeight: '600', paddingHorizontal: spacing.md, paddingTop: spacing.md }}>Proof for {taskTitle}</Text>}
           <View style={styles.topBar}>
             <TouchableOpacity onPress={onClose} style={styles.topIconBtn} accessibilityLabel="Close camera">
               <Feather name="x" size={18} color={colors.text} />

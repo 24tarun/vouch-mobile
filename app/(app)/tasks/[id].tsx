@@ -74,6 +74,10 @@ import {
   type RecurrenceEditorField,
 } from '@/components/tasks/PausedRecurrenceEditorSheet';
 import { TaskTimeline } from '@/components/tasks/TaskTimeline';
+import {
+  TaskDetailSubtasks,
+  type TaskDetailSubtask,
+} from '@/components/tasks/TaskDetailSubtasks';
 import { COMPLETION_EDITABLE_STATUSES, DEADLINE_INCLUSIVE_MINUTE_MS, isTaskCompletionLocked } from '@/lib/tasks/task-completion-lock';
 import { getEffectiveTaskStatus } from '@/lib/tasks/task-effective-status';
 import {
@@ -124,15 +128,6 @@ const BTN = {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function getOrdinal(day: number): string {
-  if (day >= 11 && day <= 13) return `${day}th`;
-  switch (day % 10) {
-    case 1: return `${day}st`;
-    case 2: return `${day}nd`;
-    case 3: return `${day}rd`;
-    default: return `${day}th`;
-  }
-}
 
 function periodInTimezone(timezone: string | null | undefined): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -149,9 +144,10 @@ function formatFullDeadline(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
   const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const dayName = d.toLocaleDateString('en-GB', { weekday: 'long' });
-  const month = d.toLocaleDateString('en-GB', { month: 'long' });
-  return `${dayName} ${getOrdinal(d.getDate())} ${month} · ${time}`;
+  const dayName = d.toLocaleDateString('en-GB', { weekday: 'short' });
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dayName} ${day}/${month} ${time}`;
 }
 
 function formatReminderDateTime(iso: string): string {
@@ -341,11 +337,10 @@ export default function TaskDetailScreen() {
   }, [routeTaskId, isValidId, router]);
 
   // ── Subtasks ───────────────────────────────────────────────────────────────
-  interface Subtask { id: string; title: string; is_completed: boolean; completed_at: string | null }
   const MAX_SUBTASKS = 20;
 
-  const getCachedSubtasks = useCallback((): Subtask[] | undefined => {
-    const allCaches = queryClient.getQueriesData<{ dueSoonTasks: { id: string; subtasks?: Subtask[] }[]; futureTasks: { id: string; subtasks?: Subtask[] }[] }>({ queryKey: ['task-lists'] });
+  const getCachedSubtasks = useCallback((): TaskDetailSubtask[] | undefined => {
+    const allCaches = queryClient.getQueriesData<{ dueSoonTasks: { id: string; subtasks?: TaskDetailSubtask[] }[]; futureTasks: { id: string; subtasks?: TaskDetailSubtask[] }[] }>({ queryKey: ['task-lists'] });
     for (const [, cache] of allCaches) {
       if (!cache) continue;
       for (const bucket of [cache.dueSoonTasks, cache.futureTasks]) {
@@ -356,13 +351,13 @@ export default function TaskDetailScreen() {
     return undefined;
   }, [id, queryClient]);
 
-  const [subtasks, setSubtasks] = useState<Subtask[]>(() => getCachedSubtasks() ?? []);
+  const [subtasks, setSubtasks] = useState<TaskDetailSubtask[]>(() => getCachedSubtasks() ?? []);
   const [subtasksLoaded, setSubtasksLoaded] = useState(() => getCachedSubtasks() !== undefined);
   const [newSubtaskDraft, setNewSubtaskDraft] = useState('');
   const [descriptionDraft, setDescriptionDraft] = useState('');
   const [isSavingDescription, setIsSavingDescription] = useState(false);
   const subtaskInputRef = useRef<TextInput>(null);
-  const subtaskSnapshotRef = useRef<Subtask[]>([]);
+  const subtaskSnapshotRef = useRef<TaskDetailSubtask[]>([]);
   const mutatingSubtaskIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -387,7 +382,7 @@ export default function TaskDetailScreen() {
           setSubtasksLoaded(false);
           return;
         }
-        setSubtasks(data as Subtask[]);
+        setSubtasks(data as TaskDetailSubtask[]);
         setSubtasksLoaded(true);
       });
     return () => { cancelled = true; };
@@ -444,14 +439,14 @@ export default function TaskDetailScreen() {
         .select('id, title, is_completed, completed_at')
         .single();
       if (error || !data) { setSubtasks((prev) => prev.filter((s) => s.id !== tempId)); return; }
-      setSubtasks((prev) => prev.map((s) => (s.id === tempId ? (data as Subtask) : s)));
+      setSubtasks((prev) => prev.map((s) => (s.id === tempId ? (data as TaskDetailSubtask) : s)));
       subtaskInputRef.current?.focus();
     } catch {
       setSubtasks((prev) => prev.filter((s) => s.id !== tempId));
     }
   }
 
-  async function handleToggleSubtask(subtask: Subtask) {
+  async function handleToggleSubtask(subtask: TaskDetailSubtask) {
     if (mutatingSubtaskIdsRef.current.has(subtask.id)) return;
     mutatingSubtaskIdsRef.current.add(subtask.id);
 
@@ -770,10 +765,24 @@ export default function TaskDetailScreen() {
           ? {
               ...previous.task,
               has_proof: false,
+              ...(removeResult.status ? {
+                status: removeResult.status,
+                marked_completed_at: null,
+                voucher_response_deadline: null,
+                proof_request_open: false,
+                proof_requested_at: null,
+                proof_requested_by: null,
+              } : {}),
             }
           : previous.task,
         proof: null,
       } : previous);
+      showProofToast(
+        removeResult.status
+          ? `Proof removed. Your task has been moved to ${removeResult.status.toLowerCase()}.`
+          : 'Proof removed.',
+        'success',
+      );
       await Promise.resolve(detail.refetch());
       invalidateDerivedTaskViews();
     } finally {
@@ -1451,7 +1460,7 @@ export default function TaskDetailScreen() {
     const confirmed = await new Promise<boolean>((resolve) => {
       Alert.alert(
         'Surrender task',
-        `This immediately ends the task, applies its full failure cost, and affects your reputation and commitments.${recurrenceNote}`,
+        `This immediately ends the task, applies its full failure cost, and affects your reputation.${recurrenceNote}`,
         [
           { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
           { text: 'Surrender', style: 'destructive', onPress: () => resolve(true) },
@@ -1765,14 +1774,23 @@ export default function TaskDetailScreen() {
       >
 
         {/* Title */}
-        {task.recurrence_rule_id && task.iteration_number != null ? (
-          <Text style={styles.title}>
-            <Text style={styles.iterationInline}>#{task.iteration_number} </Text>
+        <View style={styles.titleRow}>
+          <TouchableOpacity
+            onPress={handleBack}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            style={styles.backButton}
+          >
+            <Feather name="arrow-left" size={20} color={colors.textMuted} />
+          </TouchableOpacity>
+          <Text style={[styles.title, { flex: 1 }]}>
+            {task.recurrence_rule_id && task.iteration_number != null ? (
+              <Text style={styles.iterationInline}>#{task.iteration_number} </Text>
+            ) : null}
             {task.title}
           </Text>
-        ) : (
-          <Text style={styles.title}>{task.title}</Text>
-        )}
+          <View style={styles.backButton} accessible={false} />
+        </View>
         {(isOwnTask || task.description?.trim()) ? (
           <View style={styles.descriptionBox}>
             <Feather name="align-left" size={16} color={colors.textMuted} />
@@ -1830,6 +1848,11 @@ export default function TaskDetailScreen() {
             onEdit={() => setRecurrenceEditorField('deadline')}
           />
           <Divider />
+          {isOwnTask && task.status !== 'DELETED' && (
+            <>
+              <Divider />
+            </>
+          )}
           <InfoRow
             icon="stopwatch-outline"
             iconSet="ionicons"
@@ -1880,68 +1903,20 @@ export default function TaskDetailScreen() {
           />
         </View>
 
-        {/* Always-visible subtask editor for the task owner. */}
-        {isOwnTask && isActiveOrPostponed && (
-          <View style={styles.subtasksBlock}>
-            {subtasks.map((subtask) => (
-              <View key={subtask.id} style={styles.subtaskItemRow}>
-                <TouchableOpacity
-                  onPress={() => { void handleToggleSubtask(subtask); }}
-                  style={[styles.subtaskCircle, subtask.is_completed && styles.subtaskCircleCompleted]}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  activeOpacity={0.7}
-                  accessibilityLabel={subtask.is_completed ? 'Mark subtask incomplete' : 'Mark subtask complete'}
-                >
-                  {subtask.is_completed ? <Feather name="check" size={11} color={colors.success} /> : null}
-                </TouchableOpacity>
-                <Text style={[styles.subtaskItemTitle, subtask.is_completed && styles.subtaskItemTitleCompleted]}>
-                  {subtask.title}
-                </Text>
-                <TouchableOpacity
-                  onPress={() => { void handleDeleteSubtask(subtask.id); }}
-                  activeOpacity={0.7}
-                  accessibilityLabel="Delete subtask"
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  style={styles.subtaskDeleteCircle}
-                >
-                  <Feather name="trash-2" size={14} color={colors.destructive} />
-                </TouchableOpacity>
-              </View>
-            ))}
-            {subtasks.length < MAX_SUBTASKS ? (
-              <View style={styles.subtaskAddRow}>
-                <TouchableOpacity
-                  onPress={() => { void handleAddSubtask(); }}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  activeOpacity={0.6}
-                  accessibilityLabel="Add subtask"
-                >
-                  <Feather name="plus" size={16} color={colors.textMuted} />
-                </TouchableOpacity>
-                <TextInput
-                  ref={subtaskInputRef}
-                  style={styles.subtaskInput}
-                  placeholder="Add subtask..."
-                  placeholderTextColor={colors.textMuted}
-                  value={newSubtaskDraft}
-                  onChangeText={setNewSubtaskDraft}
-                  returnKeyType="done"
-                  blurOnSubmit={false}
-                  onSubmitEditing={() => { void handleAddSubtask(); }}
-                />
-                {newSubtaskDraft.trim().length > 0 ? (
-                  <TouchableOpacity
-                    onPress={() => { void handleAddSubtask(); }}
-                    activeOpacity={0.7}
-                    accessibilityLabel="Confirm subtask"
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    style={styles.subtaskConfirmCircle}
-                  />
-                ) : null}
-              </View>
-            ) : null}
-          </View>
-        )}
+        {/* Active tasks are editable; retained historical subtasks are read-only. */}
+        {isOwnTask ? (
+          <TaskDetailSubtasks
+            subtasks={subtasks}
+            editable={isActiveOrPostponed}
+            draft={newSubtaskDraft}
+            inputRef={subtaskInputRef}
+            onDraftChange={setNewSubtaskDraft}
+            onAdd={() => { void handleAddSubtask(); }}
+            onToggle={(subtask) => { void handleToggleSubtask(subtask); }}
+            onDelete={(subtaskId) => { void handleDeleteSubtask(subtaskId); }}
+            maxSubtasks={MAX_SUBTASKS}
+          />
+        ) : null}
 
         {/* Flags */}
         {(task.required_pomo_minutes || task.is_strict) && (
@@ -2847,6 +2822,8 @@ const makeStyles = (colors: Colors, isDark = true) => StyleSheet.create({
   errorText: { fontSize: typography.sm, color: colors.textMuted, textAlign: 'center' },
   retryBtn: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radius.md, backgroundColor: colors.surface2 },
   retryText: { fontSize: typography.sm, color: colors.text },
+  titleRow: { flexDirection: 'row', alignItems: 'center', minHeight: 44 },
+  backButton: { width: 44, minHeight: 44, justifyContent: 'center' },
   title: { fontSize: typography.xl, fontWeight: typography.bold, color: colors.text, lineHeight: 32, letterSpacing: -0.5, textAlign: 'center' },
   iterationInline: { color: '#C084FC' },
   descriptionBox: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
@@ -2961,16 +2938,6 @@ const makeStyles = (colors: Colors, isDark = true) => StyleSheet.create({
     color: BTN.reminders.text,
   },
 
-  subtasksBlock: { borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden', paddingHorizontal: spacing.md },
-  subtaskItemRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 11, gap: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border },
-  subtaskCircle: { width: 18, height: 18, borderRadius: 9, borderWidth: 1.5, borderColor: colors.textMuted, alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginTop: 2 },
-  subtaskCircleCompleted: { borderColor: colors.success, backgroundColor: colors.successMuted },
-  subtaskItemTitle: { flex: 1, fontSize: typography.sm, color: colors.text, lineHeight: 20 },
-  subtaskItemTitleCompleted: { textDecorationLine: 'line-through', color: colors.textMuted },
-  subtaskDeleteCircle: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginTop: 2 },
-  subtaskConfirmCircle: { width: 18, height: 18, borderRadius: 9, backgroundColor: colors.success, borderWidth: 1, borderColor: '#00000024', flexShrink: 0 },
-  subtaskAddRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.sm, gap: spacing.sm },
-  subtaskInput: { flex: 1, fontSize: typography.sm, color: colors.text, paddingVertical: 0 },
   subtaskRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.md, paddingVertical: 12, gap: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border },
   subtaskCircleDone: { backgroundColor: colors.success, borderColor: colors.success },
   subtaskTitle: { flex: 1, fontSize: typography.sm, color: colors.text },

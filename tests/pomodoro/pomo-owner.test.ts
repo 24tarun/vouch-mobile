@@ -1,14 +1,14 @@
 import { describePomoConflict, describePomoOwner } from '@/lib/pomodoro-owner';
 
 describe('Pomodoro client ownership messages', () => {
-  it('identifies a paused Mac buddy session by task and device', () => {
+  it('identifies a paused session by task and device', () => {
     expect(describePomoConflict({
       id: 'session-1',
       status: 'PAUSED',
       task: { title: 'Write release notes' },
       owner: { platform: 'macos', device_label: 'Tarun’s MacBook' },
     })).toBe(
-      'A Pomodoro for “Write release notes” is already paused on Vouch Pomo Buddy on Tarun’s MacBook. End it there before starting another.',
+      'A Pomodoro for “Write release notes” is already paused on Tarun’s MacBook. End it there before starting another.',
     );
   });
 

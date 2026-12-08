@@ -37,7 +37,7 @@ export function LegacyPostponeCalendarPicker({
     >
       <Pressable style={styles.postponeBackdrop} onPress={() => setTask(null)} />
       <View style={styles.postponeSheet}>
-
+        {task && <Text style={{ color: colors.text, fontWeight: '600', padding: 16 }}>Postpone {task.title}</Text>}
         {task && (
           Platform.OS === 'ios' ? (
             <DateTimePicker
@@ -46,7 +46,7 @@ export function LegacyPostponeCalendarPicker({
               display="spinner"
               minimumDate={task.created_at ? new Date(task.created_at) : undefined}
               onChange={onDateChange}
-              themeVariant="dark"
+              themeVariant={isDark ? 'dark' : 'light'}
               accentColor={colors.warning}
               style={styles.postponeIosPicker}
             />

@@ -74,7 +74,7 @@ interface TaskBuckets {
   loadingMore: boolean;
   loading: boolean;
   error: string | null;
-  refetch: () => void;
+  refetch: () => Promise<void>;
   loadMorePastTasks: () => void;
 }
 
@@ -243,7 +243,7 @@ function useTaskLists(sortMode: DashboardSortMode = DEFAULT_SORT_MODE): TaskBuck
   // every time the query re-renders, overwriting any load-more pagination state.
   const queryRefetchRef = useRef(query.refetch);
   queryRefetchRef.current = query.refetch;
-  const refetch = useCallback(() => { void queryRefetchRef.current(); }, []);
+  const refetch = useCallback(async () => { await queryRefetchRef.current(); }, []);
 
   const [loadingMore, setLoadingMore] = useState(false);
   const loadingMoreRef = useRef(loadingMore);

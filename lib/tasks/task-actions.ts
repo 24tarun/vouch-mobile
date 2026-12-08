@@ -10,6 +10,7 @@ import {
 } from '@/lib/task-proof-upload';
 import { resolveUserClientInstanceId } from '@/lib/user-client-instance';
 import { TASK_DELETE_WINDOW_MS } from '@/lib/constants/timings';
+import { deleteWithGroupLinksDetached } from '@/lib/tasks/task-group-link-deletion';
 import type { Task, TaskStatus } from '@/lib/types';
 import type { TaskCommandErrorCode, TaskCommandResult } from '@/lib/tasks/task-transition-cache';
 
@@ -169,14 +170,13 @@ export async function deleteTask(taskId: string): Promise<TaskMutationResult> {
   }
 
   const actorUserClientInstanceId = await resolveUserClientInstanceId(userId);
-  const { data, error } = await supabase.rpc('delete_task_v2' as any, {
-    p_task_id: taskId,
-    p_actor_user_client_instance_id: actorUserClientInstanceId,
-  } as any);
-  const result = parseCommandResult(data, error, userId);
-  if (!result.success) return result;
-
-  return result;
+  return deleteWithGroupLinksDetached('task_id', taskId, userId, async () => {
+    const { data, error } = await supabase.rpc('delete_task_v2' as any, {
+      p_task_id: taskId,
+      p_actor_user_client_instance_id: actorUserClientInstanceId,
+    } as any);
+    return parseCommandResult(data, error, userId);
+  });
 }
 
 export async function surrenderTask(taskId: string): Promise<TaskMutationResult> {
@@ -257,7 +257,6 @@ export async function stopTaskRepetitions(taskId: string): Promise<TaskMutationR
   const userId = await getAuthenticatedUserId();
   if (!userId) return { success: false, error: 'Please sign in again and retry.' };
 
-  const actorUserClientInstanceId = await resolveUserClientInstanceId(userId);
   const { data: task, error: taskFetchError } = await supabase
     .from('tasks')
     .select('id, status, recurrence_rule_id')
@@ -273,25 +272,53 @@ export async function stopTaskRepetitions(taskId: string): Promise<TaskMutationR
     return { success: true, userId };
   }
 
-  const { error: ruleDeleteError } = await supabase
+  return stopRecurrenceRule(task.recurrence_rule_id, task);
+}
+
+// A group can link a series before it has generated an instance. Stop its
+// definition directly, preserving every instance through the existing FK rule.
+export async function stopRecurrenceRule(
+  recurrenceRuleId: string,
+  eventTask?: { id: string; status: string },
+): Promise<TaskMutationResult> {
+  const userId = await getAuthenticatedUserId();
+  if (!userId) return { success: false, error: 'Please sign in again and retry.' };
+
+  const actorUserClientInstanceId = eventTask
+    ? await resolveUserClientInstanceId(userId)
+    : null;
+  const { data: rule, error: ruleFetchError } = await supabase
     .from('recurrence_rules')
-    .delete()
-    .eq('id', task.recurrence_rule_id)
-    .eq('user_id', userId);
+    .select('id')
+    .eq('id', recurrenceRuleId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (ruleFetchError) return { success: false, userId, error: ruleFetchError.message };
+  if (!rule) return { success: true, userId };
 
-  if (ruleDeleteError) {
-    return { success: false, userId, error: ruleDeleteError.message };
-  }
-
-  const { error: stopEventError } = await supabase.from('task_events').insert({
-    task_id: task.id,
-    event_type: 'REPETITION_STOPPED',
-    actor_id: userId,
-    actor_user_client_instance_id: actorUserClientInstanceId,
-    from_status: task.status,
-    to_status: task.status,
+  const deletion = await deleteWithGroupLinksDetached('recurrence_rule_id', recurrenceRuleId, userId, async () => {
+    const { error } = await supabase
+      .from('recurrence_rules')
+      .delete()
+      .eq('id', recurrenceRuleId)
+      .eq('user_id', userId);
+    return error
+      ? { success: false, userId, error: error.message }
+      : { success: true, userId };
   });
-  if (stopEventError) console.warn('[task-actions] REPETITION_STOPPED event insert failed:', stopEventError.message);
+  if (!deletion.success) return deletion;
+
+  if (eventTask) {
+    const { error: stopEventError } = await supabase.from('task_events').insert({
+      task_id: eventTask.id,
+      event_type: 'REPETITION_STOPPED',
+      actor_id: userId,
+      actor_user_client_instance_id: actorUserClientInstanceId,
+      from_status: eventTask.status,
+      to_status: eventTask.status,
+    });
+    if (stopEventError) console.warn('[task-actions] REPETITION_STOPPED event insert failed:', stopEventError.message);
+  }
 
   return { success: true, userId };
 }

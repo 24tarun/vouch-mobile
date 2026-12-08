@@ -31,6 +31,7 @@ interface BuildVoucherPillOptionsInput {
 }
 
 interface VoucherPillSelectorProps {
+  disabled?: boolean;
   options: VoucherPillOption[];
   selectedValue: string | null;
   loading: boolean;
@@ -150,6 +151,7 @@ export const VoucherPillSelector = memo(function VoucherPillSelector({
   selectedValue,
   loading,
   onSelect,
+  disabled = false,
 }: VoucherPillSelectorProps) {
   const { colors, isDark } = useTheme();
   const styles = useMemo(() => makeStyles(colors, isDark), [colors, isDark]);
@@ -174,6 +176,7 @@ export const VoucherPillSelector = memo(function VoucherPillSelector({
       ref={scrollRef}
       testID="voucher-pill-scroll"
       horizontal
+      scrollEnabled={!disabled}
       nestedScrollEnabled
       directionalLockEnabled
       showsHorizontalScrollIndicator={false}
@@ -195,13 +198,14 @@ export const VoucherPillSelector = memo(function VoucherPillSelector({
               selected && styles.voucherPillSelected,
               option.disabled && styles.voucherPillDisabled,
             ]}
+            disabled={disabled}
             onPress={() => onSelect(option.value)}
             activeOpacity={option.disabled ? 1 : 0.75}
             hitSlop={{ top: 5, bottom: 5 }}
             accessibilityRole="button"
             accessibilityLabel={option.accessibilityLabel ?? option.label}
             accessibilityHint={option.disabled ? 'Shows why this voucher is unavailable' : 'Selects this voucher'}
-            accessibilityState={{ selected }}
+            accessibilityState={{ selected, disabled }}
           >
             <Feather
               name={option.icon}

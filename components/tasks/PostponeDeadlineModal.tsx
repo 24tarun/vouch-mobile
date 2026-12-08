@@ -99,6 +99,7 @@ export function PostponeDeadlineModal({
     >
       <Pressable style={styles.postponeBackdrop} onPress={() => setTask(null)} />
       <View style={styles.postponeSheet}>
+        {task && <Text style={{ color: colors.text, fontWeight: '600', padding: 16 }}>Postpone {task.title}</Text>}
         {task && (
           Platform.OS === 'ios' ? (
             // iOS: calendar + native time chip toggle

@@ -1,8 +1,8 @@
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import { ScrollView } from 'react-native';
 
 import { TaskContent } from '@/components/tasks/TaskContent';
-import type { TaskRowData } from '@/components/TaskRow';
+import { TaskRow, type TaskRowData } from '@/components/TaskRow';
 
 jest.mock('@/lib/ThemeContext', () => {
   const { darkColors } = jest.requireActual('@/lib/theme');

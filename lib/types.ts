@@ -108,6 +108,9 @@ export interface Profile {
   notification_sound_key: 'default' | 'tone_01' | 'tone_02' | 'tone_03';
   voucher_can_view_active_tasks: boolean;
   always_show_active_tasks: boolean;
+  /** Optional until the vouch-web migration is applied everywhere. */
+  show_future_tasks?: boolean;
+  future_tasks_horizon_days?: number | null;
   web_notifications_enabled: boolean;
   hide_tips: boolean;
   lifetime_xp: number;

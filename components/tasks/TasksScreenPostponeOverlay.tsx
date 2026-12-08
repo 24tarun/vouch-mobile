@@ -8,6 +8,8 @@ import { postponeTaskDeadline } from '@/lib/tasks/task-actions';
 import { syncLocalReminderNotificationsAsync } from '@/lib/notifications';
 import type { TaskRowData } from '@/components/TaskRow';
 import { getDefaultDeadline } from '@/lib/task-title-parser';
+import { useAuth } from '@/hooks/useAuth';
+import { useTaskTransitionExecutor } from '@/lib/tasks/useTaskTransitionExecutor';
 
 interface Props {
   task: TaskRowData | null;
@@ -21,6 +23,8 @@ export const TasksScreenPostponeOverlay = memo(function TasksScreenPostponeOverl
   onClose,
 }: Props) {
   const taskId = task?.id ?? null;
+  const { user } = useAuth();
+  const transition = useTaskTransitionExecutor();
   const [postponePickerDate, setPostponePickerDate] = useState(() => getDefaultDeadline());
   const [postponingTaskId, setPostponingTaskId] = useState<string | null>(null);
 
@@ -50,6 +54,8 @@ export const TasksScreenPostponeOverlay = memo(function TasksScreenPostponeOverl
 
   async function confirmPostponeWithPicker() {
     if (!task) return;
+    const ownerId = task.user_id ?? user?.id;
+    if (!ownerId) return;
 
     if (postponingTaskId) {
       Alert.alert('Postpone in progress', 'Please wait for the current postpone action to finish.');
@@ -66,9 +72,15 @@ export const TasksScreenPostponeOverlay = memo(function TasksScreenPostponeOverl
     onClose();
     setPostponingTaskId(task.id);
     try {
-      const result = await postponeTaskDeadline(task.id, postponePickerDate.toISOString());
+      const deadline = postponePickerDate.toISOString();
+      const result = await transition.execute({ type: 'postpone', taskId: task.id, ownerId, deadline }, async () => {
+        const response = await postponeTaskDeadline(task.id, deadline);
+        return response.success
+          ? { success: true, task: response.task ?? null, fromStatus: response.fromStatus ?? 'ACTIVE', toStatus: response.toStatus ?? 'POSTPONED' }
+          : { success: false, code: response.errorCode ?? 'STALE_STATUS', message: response.error ?? 'Could not move deadline.' };
+      });
       if (!result.success) {
-        if (result.error === 'Daily repeating tasks can only be postponed within the same day.') {
+        if (result.message === 'Daily repeating tasks can only be postponed within the same day.') {
           Toast.show({
             type: 'proofError',
             text1: "Can't postpone daily tasks to the next day",
@@ -76,13 +88,11 @@ export const TasksScreenPostponeOverlay = memo(function TasksScreenPostponeOverl
           });
           return;
         }
-        Alert.alert('Could not move deadline', result.error ?? 'Unknown error');
+        Alert.alert('Could not move deadline', result.message);
         return;
       }
       refetchTasks();
-      if (result.userId) {
-        void syncLocalReminderNotificationsAsync(result.userId);
-      }
+      void syncLocalReminderNotificationsAsync(ownerId);
     } finally {
       setPostponingTaskId((prev) => (prev === task.id ? null : prev));
     }

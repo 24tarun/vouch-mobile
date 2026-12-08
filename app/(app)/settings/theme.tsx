@@ -7,6 +7,7 @@ import {
   ScrollView,
   Switch,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -24,6 +25,14 @@ import { queryKeys } from '@/lib/query/keys';
 import { supabase } from '@/lib/supabase';
 import { removeProfileAvatar, uploadProfileAvatar } from '@/lib/profile-avatar';
 import { AvatarCropModal } from '@/components/settings/AvatarCropModal';
+import {
+  clampHorizonDays,
+  DEFAULT_FUTURE_TASKS_HORIZON_DAYS,
+  MAX_FUTURE_TASKS_HORIZON_DAYS,
+  MIN_FUTURE_TASKS_HORIZON_DAYS,
+  readFutureTaskVisibility,
+} from '@/lib/tasks/future-task-visibility';
+import type { Profile } from '@/lib/types';
 
 export default function SettingsThemeScreen() {
   const router = useRouter();
@@ -31,13 +40,15 @@ export default function SettingsThemeScreen() {
   const { user, profile } = useAuth();
   const queryClient = useQueryClient();
   const styles = useMemo(() => makeStyles(colors), [colors]);
-  const [savingAlwaysShowActiveTasks, setSavingAlwaysShowActiveTasks] = useState(false);
-  const [alwaysShowActiveTasksError, setAlwaysShowActiveTasksError] = useState<string | null>(null);
+  const [savingVisibility, setSavingVisibility] = useState(false);
+  const [visibilityError, setVisibilityError] = useState<string | null>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarPreviewUri, setAvatarPreviewUri] = useState<string | null>(null);
   const [avatarCropAsset, setAvatarCropAsset] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const alwaysShowActiveTasks = profile?.always_show_active_tasks ?? false;
   const showFutureTasksMuted = !alwaysShowActiveTasks;
+  const { showFutureTasks, horizonDays } = readFutureTaskVisibility(profile);
+  const [horizonDraft, setHorizonDraft] = useState<string | null>(null);
 
   function updateCachedAvatarPath(avatarPath: string | null) {
     if (!user) return;
@@ -160,28 +171,30 @@ export default function SettingsThemeScreen() {
     ]);
   }
 
-  async function handleAlwaysShowActiveTasksChange(nextValue: boolean) {
-    if (!user || savingAlwaysShowActiveTasks) return;
+  type VisibilityPatch = Partial<Pick<Profile, 'always_show_active_tasks' | 'show_future_tasks' | 'future_tasks_horizon_days'>>;
 
-    setSavingAlwaysShowActiveTasks(true);
-    setAlwaysShowActiveTasksError(null);
+  async function saveVisibility(patch: VisibilityPatch) {
+    if (!user) return;
+    setSavingVisibility(true);
+    setVisibilityError(null);
     const previousProfile = queryClient.getQueryData(queryKeys.currentProfile(user.id));
-
     queryClient.setQueryData(queryKeys.currentProfile(user.id), (current: any) =>
-      current ? { ...current, always_show_active_tasks: nextValue } : current,
+      current ? { ...current, ...patch } : current,
     );
 
-    const { error } = await supabase
-      .from('profiles')
-      .update({ always_show_active_tasks: nextValue })
-      .eq('id', user.id);
+    const { error } = await supabase.from('profiles').update(patch).eq('id', user.id);
 
-    setSavingAlwaysShowActiveTasks(false);
-
+    setSavingVisibility(false);
     if (error) {
       queryClient.setQueryData(queryKeys.currentProfile(user.id), previousProfile);
-      setAlwaysShowActiveTasksError(error.message);
+      setVisibilityError(error.message);
     }
+  }
+
+  function commitHorizon(days: number) {
+    setHorizonDraft(null);
+    const next = clampHorizonDays(days);
+    if (next !== horizonDays) void saveVisibility({ future_tasks_horizon_days: next });
   }
 
   return (
@@ -281,24 +294,94 @@ export default function SettingsThemeScreen() {
               </View>
             </View>
             <View style={styles.card}>
-              <View style={[styles.toggleRow, styles.standaloneToggleRow]}>
+              <View style={[styles.toggleRow, !showFutureTasks && styles.standaloneToggleRow]}>
                 <View style={styles.toggleTextWrap}>
-                  <Text style={styles.toggleTitle}>Show future tasks with 0.50 opacity</Text>
+                  <Text style={styles.toggleTitle}>Show future tasks</Text>
                 </View>
                 <View style={styles.toggleSwitchWrap}>
                   <Switch
-                    value={showFutureTasksMuted}
-                    onValueChange={(showMuted) => {
-                      void handleAlwaysShowActiveTasksChange(!showMuted);
-                    }}
-                    disabled={!user || savingAlwaysShowActiveTasks}
+                    value={showFutureTasks}
+                    onValueChange={(next) => { void saveVisibility({ show_future_tasks: next }); }}
+                    disabled={!user || savingVisibility}
                     trackColor={{ false: colors.borderStrong, true: colors.accentCyan }}
                     thumbColor={colors.text}
                   />
                 </View>
               </View>
-              {alwaysShowActiveTasksError ? (
-                <Text style={styles.errorText}>{alwaysShowActiveTasksError}</Text>
+              {showFutureTasks ? (
+                <>
+                  <View style={styles.toggleRow}>
+                    <View style={styles.toggleTextWrap}>
+                      <Text style={styles.toggleTitle}>Show future tasks with 0.50 opacity</Text>
+                    </View>
+                    <View style={styles.toggleSwitchWrap}>
+                      <Switch
+                        value={showFutureTasksMuted}
+                        onValueChange={(muted) => { void saveVisibility({ always_show_active_tasks: !muted }); }}
+                        disabled={!user || savingVisibility}
+                        trackColor={{ false: colors.borderStrong, true: colors.accentCyan }}
+                        thumbColor={colors.text}
+                      />
+                    </View>
+                  </View>
+                  <View style={[styles.toggleRow, horizonDays == null && styles.standaloneToggleRow]}>
+                    <View style={styles.toggleTextWrap}>
+                      <Text style={styles.toggleTitle}>Don&apos;t show future tasks beyond {horizonDays ?? DEFAULT_FUTURE_TASKS_HORIZON_DAYS} days</Text>
+                    </View>
+                    <View style={styles.toggleSwitchWrap}>
+                      <Switch
+                        value={horizonDays != null}
+                        onValueChange={(limit) => {
+                          void saveVisibility({ future_tasks_horizon_days: limit ? DEFAULT_FUTURE_TASKS_HORIZON_DAYS : null });
+                        }}
+                        disabled={!user || savingVisibility}
+                        trackColor={{ false: colors.borderStrong, true: colors.accentCyan }}
+                        thumbColor={colors.text}
+                      />
+                    </View>
+                  </View>
+                  {horizonDays != null ? (
+                    <View style={[styles.toggleRow, styles.standaloneToggleRow]}>
+                      <Text style={styles.toggleSub}>Number of days</Text>
+                      <View style={styles.horizonStepper}>
+                        <TouchableOpacity
+                          style={styles.horizonStepButton}
+                          onPress={() => commitHorizon(horizonDays - 1)}
+                          disabled={horizonDays <= MIN_FUTURE_TASKS_HORIZON_DAYS}
+                          accessibilityRole="button"
+                          accessibilityLabel="Fewer days"
+                        >
+                          <Feather name="minus" size={16} color={colors.text} />
+                        </TouchableOpacity>
+                        <TextInput
+                          style={styles.horizonInput}
+                          value={horizonDraft ?? String(horizonDays)}
+                          onChangeText={(text) => setHorizonDraft(text.replace(/[^0-9]/g, ''))}
+                          onEndEditing={() => {
+                            if (horizonDraft != null) commitHorizon(Number(horizonDraft || horizonDays));
+                          }}
+                          keyboardType="number-pad"
+                          returnKeyType="done"
+                          maxLength={3}
+                          selectTextOnFocus
+                          accessibilityLabel={`Hide tasks beyond this many days, between ${MIN_FUTURE_TASKS_HORIZON_DAYS} and ${MAX_FUTURE_TASKS_HORIZON_DAYS}`}
+                        />
+                        <TouchableOpacity
+                          style={styles.horizonStepButton}
+                          onPress={() => commitHorizon(horizonDays + 1)}
+                          disabled={horizonDays >= MAX_FUTURE_TASKS_HORIZON_DAYS}
+                          accessibilityRole="button"
+                          accessibilityLabel="More days"
+                        >
+                          <Feather name="plus" size={16} color={colors.text} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ) : null}
+                </>
+              ) : null}
+              {visibilityError ? (
+                <Text style={styles.errorText}>{visibilityError}</Text>
               ) : null}
             </View>
           </View>

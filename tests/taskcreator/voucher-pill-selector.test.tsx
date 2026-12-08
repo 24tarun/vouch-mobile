@@ -136,7 +136,7 @@ describe('VoucherPillSelector', () => {
 
     expect(getByTestId('voucher-pill-scroll').props.horizontal).toBe(true);
     expect(getByTestId('voucher-pill-scroll').props.showsHorizontalScrollIndicator).toBe(false);
-    expect(getByLabelText('madhu').props.accessibilityState).toEqual({ selected: true });
+    expect(getByLabelText('madhu').props.accessibilityState).toMatchObject({ selected: true, disabled: false });
 
     fireEvent.press(getByLabelText('Alice'));
     expect(onSelect).toHaveBeenCalledWith(ALICE.id);
@@ -161,7 +161,7 @@ describe('VoucherPillSelector', () => {
     );
 
     const aiPill = getByLabelText('AI, 5/5');
-    expect(aiPill.props.accessibilityState).toEqual({ selected: false });
+    expect(aiPill.props.accessibilityState).toMatchObject({ selected: false, disabled: false });
     fireEvent.press(aiPill);
     expect(onSelect).toHaveBeenCalledWith(AI_PROFILE_ID);
   });

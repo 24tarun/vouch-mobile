@@ -123,9 +123,9 @@ async function dispatchGoogleCalendarOutbox(outboxId: number): Promise<GoogleCal
 
 async function syncGoogleCalendarTaskAfterUpsert(
   taskId: string,
-  actionLabel: 'created' | 'surrendered',
+  actionLabel: 'created' | 'surrendered' | 'rescheduled',
 ): Promise<GoogleCalendarMobileSyncResult> {
-  const actionSentence = actionLabel === 'created' ? 'Task created' : 'Task surrendered';
+  const actionSentence = actionLabel === 'created' ? 'Task created' : actionLabel === 'rescheduled' ? 'Event rescheduled' : 'Task surrendered';
   try {
     const { data, error } = await ((supabase.rpc('enqueue_google_calendar_task_upsert', {
       p_task_id: taskId,
@@ -199,6 +199,10 @@ async function syncGoogleCalendarTaskAfterUpsert(
 
 export function syncGoogleCalendarTaskAfterCreate(taskId: string): Promise<GoogleCalendarMobileSyncResult> {
   return syncGoogleCalendarTaskAfterUpsert(taskId, 'created');
+}
+
+export function syncGoogleCalendarTaskAfterReschedule(taskId: string): Promise<GoogleCalendarMobileSyncResult> {
+  return syncGoogleCalendarTaskAfterUpsert(taskId, 'rescheduled');
 }
 
 export async function syncGoogleCalendarTaskAfterDelete(

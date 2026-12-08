@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform } from 'react-native';
 import type { TextInput } from 'react-native';
 import { type SharedValue } from 'react-native-reanimated';
@@ -41,6 +41,7 @@ import {
   type RecurrenceType,
 } from '@/components/tasks/types';
 import { TaskCreatorOverlay } from '@/components/tasks/TaskCreatorOverlay';
+import { useAuth } from '@/hooks/useAuth';
 import {
   buildVoucherPillOptions,
   getAiVoucherPillState,
@@ -219,6 +220,7 @@ export const TasksScreenCreatorOverlay = memo(function TasksScreenCreatorOverlay
   updateOptimisticTaskId,
 }: Props) {
   const titleInputRef = useRef<TextInput | null>(null);
+  const { profile: authProfile } = useAuth();
   const subtaskInputRef = useRef<TextInput | null>(null);
   const failureCostInputRef = useRef<TextInput | null>(null);
   const hasInitializedFailureCostRef = useRef(false);

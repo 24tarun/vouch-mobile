@@ -298,6 +298,27 @@ const makeStyles = (colors: Colors) => StyleSheet.create({
     color: colors.textMuted,
     lineHeight: 18,
   },
+  horizonStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  horizonStepButton: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.full,
+    backgroundColor: colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  horizonInput: {
+    minWidth: 44,
+    textAlign: 'center',
+    fontSize: typography.base,
+    fontWeight: typography.semibold,
+    color: colors.text,
+    paddingVertical: 4,
+  },
   alarmTestRow: {
     minHeight: 64,
     paddingHorizontal: spacing.md,

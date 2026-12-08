@@ -210,7 +210,6 @@ export const TaskCreatorOverlay = memo(function TaskCreatorOverlay({
   timeBoundEnabled,
   setTimeBoundEnabled,
   eventSyncEnabled,
-  setEventSyncEnabled,
   eventStartDate,
   setEventStartDate,
   selectedGoogleEventColorId,
@@ -361,27 +360,6 @@ export const TaskCreatorOverlay = memo(function TaskCreatorOverlay({
     setExpandedControl('timeBound');
   }
 
-  function handleEventSyncIconPress() {
-    prepareIconInteraction();
-    setIsCostEditing(false);
-    if (!eventSyncEnabled) {
-      setStartTimePlacement('event');
-      setEventSyncEnabled(true);
-      setExpandedControl('eventSync');
-      return;
-    }
-    if (expandedControl === 'eventSync') {
-      setEventSyncEnabled(false);
-      if (!timeBoundEnabled) {
-        setEventStartDate(null);
-      }
-      setExpandedControl(null);
-      return;
-    }
-    setStartTimePlacement('event');
-    setExpandedControl('eventSync');
-  }
-
   const hiddenStyle = (!visible || !anchor) ? styles.creatorHidden : undefined;
 
   const startTimeExpandedContent = (() => {
@@ -471,80 +449,82 @@ export const TaskCreatorOverlay = memo(function TaskCreatorOverlay({
               />
             </Pressable>
 
-            {draftSubtasks.map((subtask) => (
-              <View key={subtask.id}>
-                <View style={styles.glassCardSeparator} />
-                <View style={styles.creatorSubtaskItemRow}>
-                  <View style={styles.creatorSubtaskLeadingSlot}>
+            <View>
+              {draftSubtasks.map((subtask) => (
+                <View key={subtask.id}>
+                  <View style={styles.glassCardSeparator} />
+                  <View style={styles.creatorSubtaskItemRow}>
+                    <View style={styles.creatorSubtaskLeadingSlot}>
+                      <TouchableOpacity
+                        onPress={() => onToggleDraftSubtask(subtask.id)}
+                        style={[styles.creatorSubtaskCircle, subtask.isCompleted && styles.creatorSubtaskCircleCompleted]}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        activeOpacity={0.7}
+                      >
+                        {subtask.isCompleted && <Feather name="check" size={11} color={colors.success} />}
+                      </TouchableOpacity>
+                    </View>
+                    <Text
+                      style={[styles.creatorSubtaskItemTitle, subtask.isCompleted && styles.creatorSubtaskItemTitleCompleted]}
+                      numberOfLines={2}
+                    >
+                      {subtask.title}
+                    </Text>
                     <TouchableOpacity
-                      onPress={() => onToggleDraftSubtask(subtask.id)}
-                      style={[styles.creatorSubtaskCircle, subtask.isCompleted && styles.creatorSubtaskCircleCompleted]}
+                      onPress={() => onDeleteDraftSubtask(subtask.id)}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       activeOpacity={0.7}
                     >
-                      {subtask.isCompleted && <Feather name="check" size={11} color={colors.success} />}
+                      <Feather name="trash-2" size={16} color={colors.destructive} />
                     </TouchableOpacity>
                   </View>
-                  <Text
-                    style={[styles.creatorSubtaskItemTitle, subtask.isCompleted && styles.creatorSubtaskItemTitleCompleted]}
-                    numberOfLines={2}
-                  >
-                    {subtask.title}
-                  </Text>
+                </View>
+              ))}
+
+              <View style={styles.glassCardSeparator} />
+              <Pressable
+                style={[styles.creatorSubtaskComposerRow, isSubtaskFocused && styles.creatorSubtaskComposerRowFocused]}
+                onPress={() => subtaskInputRef.current?.focus()}
+              >
+                <View style={styles.creatorSubtaskLeadingSlot}>
                   <TouchableOpacity
-                    onPress={() => onDeleteDraftSubtask(subtask.id)}
+                    onPress={onAddDraftSubtask}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel="Add subtask"
+                  >
+                    <Feather name="plus" size={16} color={isSubtaskFocused ? colors.accentCyan : colors.textMuted} />
+                  </TouchableOpacity>
+                </View>
+                <TextInput
+                  ref={subtaskInputRef}
+                  style={styles.creatorSubtaskInput}
+                  placeholder="Add subtask..."
+                  placeholderTextColor={colors.textMuted}
+                  value={newSubtaskDraft}
+                  onChangeText={setNewSubtaskDraft}
+                  returnKeyType="done"
+                  blurOnSubmit={false}
+                  onSubmitEditing={() => newSubtaskDraft.trim().length === 0 ? onCreate() : onAddDraftSubtask()}
+                  onFocus={() => setIsSubtaskFocused(true)}
+                  onBlur={() => setIsSubtaskFocused(false)}
+                  textContentType="none"
+                  autoComplete="off"
+                />
+                {newSubtaskDraft.trim().length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => setNewSubtaskDraft('')}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear subtask draft"
                   >
                     <Feather name="trash-2" size={16} color={colors.destructive} />
                   </TouchableOpacity>
-                </View>
-              </View>
-            ))}
-
-            <View style={styles.glassCardSeparator} />
-            <Pressable
-              style={[styles.creatorSubtaskComposerRow, isSubtaskFocused && styles.creatorSubtaskComposerRowFocused]}
-              onPress={() => subtaskInputRef.current?.focus()}
-            >
-              <View style={styles.creatorSubtaskLeadingSlot}>
-                <TouchableOpacity
-                  onPress={onAddDraftSubtask}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityLabel="Add subtask"
-                >
-                  <Feather name="plus" size={16} color={isSubtaskFocused ? colors.accentCyan : colors.textMuted} />
-                </TouchableOpacity>
-              </View>
-              <TextInput
-                ref={subtaskInputRef}
-                style={styles.creatorSubtaskInput}
-                placeholder="Add subtask..."
-                placeholderTextColor={colors.textMuted}
-                value={newSubtaskDraft}
-                onChangeText={setNewSubtaskDraft}
-                returnKeyType="done"
-                blurOnSubmit={false}
-                onSubmitEditing={() => newSubtaskDraft.trim().length === 0 ? onCreate() : onAddDraftSubtask()}
-                onFocus={() => setIsSubtaskFocused(true)}
-                onBlur={() => setIsSubtaskFocused(false)}
-                textContentType="none"
-                autoComplete="off"
-              />
-              {newSubtaskDraft.trim().length > 0 && (
-                <TouchableOpacity
-                  onPress={() => setNewSubtaskDraft('')}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear subtask draft"
-                >
-                  <Feather name="trash-2" size={16} color={colors.destructive} />
-                </TouchableOpacity>
-              )}
-            </Pressable>
+                )}
+              </Pressable>
+            </View>
           </View>
 
           <View style={styles.voucherSection}>
@@ -1061,6 +1041,7 @@ export const TaskCreatorOverlay = memo(function TaskCreatorOverlay({
                 activeOpacity={0.8}
                 onPress={handleProofIconPress}
                 disabled={isAiVoucherSelected}
+                accessibilityState={{ disabled: isAiVoucherSelected }}
                 accessibilityRole="button"
                 accessibilityLabel={isProofEnabled ? 'Disable proof requirement' : 'Enable proof requirement'}
               >
@@ -1079,19 +1060,6 @@ export const TaskCreatorOverlay = memo(function TaskCreatorOverlay({
               accessibilityLabel={timeBoundEnabled ? 'Edit time bound options' : 'Enable time bound options'}
             >
               <Feather name="clock" size={18} color={timeBoundEnabled ? colors.bg : colors.textSubtle} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.optionIconButton,
-                eventSyncEnabled && styles.optionIconButtonCalendarActive,
-              ]}
-              activeOpacity={0.8}
-              onPress={handleEventSyncIconPress}
-              accessibilityRole="button"
-              accessibilityLabel={eventSyncEnabled ? 'Edit event options' : 'Enable event options'}
-            >
-              <Feather name="calendar" size={18} color={eventSyncEnabled ? colors.bg : colors.textSubtle} />
             </TouchableOpacity>
 
             <TouchableOpacity

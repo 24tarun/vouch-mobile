@@ -11,7 +11,6 @@ import { useTheme } from '@/lib/ThemeContext';
 import { TaskCreatorProvider, useTaskCreatorHandle } from '@/lib/taskCreatorState';
 import { createRealtimeRateLimiter } from '@/lib/query/realtimeRateLimiter';
 import { queryKeys } from '@/lib/query/keys';
-import { fetchCommitments } from '@/lib/hooks/useCommitments';
 import { fetchLedger } from '@/lib/hooks/useLedger';
 import { fetchFriendQueue } from '@/lib/hooks/useFriendQueue';
 import { fetchRelationships } from '@/lib/hooks/useRelationships';
@@ -29,8 +28,8 @@ interface TabConfig {
 
 const TABS: TabConfig[] = [
   { name: 'tasks/index',       icon: 'check-circle', title: 'Tasks'       },
+  { name: 'calendar/index',    icon: 'calendar',     title: 'Calendar'    },
   { name: 'friends/index',     icon: 'users',        title: 'Friends'     },
-  { name: 'commitments/index', icon: 'target',       title: 'Commits'     },
   { name: 'ledger/index',      icon: 'credit-card',  title: 'Ledger'      },
   { name: 'settings',          icon: 'settings',     title: 'Settings'    },
 ];
@@ -122,10 +121,6 @@ function AppLayoutContent() {
   useEffect(() => {
     if (!userId) return;
 
-    queryClient.prefetchQuery({
-      queryKey: queryKeys.commitments(userId),
-      queryFn: () => fetchCommitments(userId),
-    });
     queryClient.prefetchQuery({
       queryKey: queryKeys.ledger(userId),
       queryFn: () => fetchLedger(userId),
@@ -235,6 +230,7 @@ function AppLayoutContent() {
 
   return (
       <Tabs
+      backBehavior="history"
         screenOptions={{
         headerShown: false,
         tabBarShowLabel: false,
@@ -287,6 +283,7 @@ function AppLayoutContent() {
       {/* Hide routes that exist on disk but shouldn't appear in the tab bar */}
       <Tabs.Screen name="index"      options={{ href: null }} />
       <Tabs.Screen name="tasks/[id]" options={{ href: null }} />
+      <Tabs.Screen name="commitments/index" options={{ href: null }} />
       <Tabs.Screen name="commitments/[id]" options={{ href: null }} />
     </Tabs>
   );

@@ -1,10 +1,19 @@
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { ActivityIndicator, Platform, RefreshControl, ScrollView } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  RefreshControl,
+  ScrollView,
+} from 'react-native';
 import { useTheme } from '@/lib/ThemeContext';
 import { makeStyles } from './styles';
-import { TaskRow, type TaskCompletionIntentResult, type TaskRowData } from '@/components/TaskRow';
+import {
+  TaskRow,
+  type TaskCompletionIntentResult,
+  type TaskRowData,
+} from '@/components/TaskRow';
 import { TasksEmptyState } from './TasksEmptyState';
 import { isOptimisticTaskId } from '@/lib/tasks/task-id';
 
@@ -51,11 +60,9 @@ export function TaskContent({
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const lastAutoLoadLengthRef = useRef<number | null>(null);
-  const hasAnyTasks = dueSoonTasks.length > 0 || futureTasks.length > 0 || pastTasks.length > 0;
-
+  const hasAnyTasks = dueSoonTasks.length + futureTasks.length + pastTasks.length > 0;
   useEffect(() => {
-    const visibleActiveTasks = [...dueSoonTasks, ...futureTasks];
-    visibleActiveTasks
+    [...dueSoonTasks, ...futureTasks]
       .filter((task) => !isOptimisticTaskId(task.id))
       .slice(0, 5)
       .forEach((task) => onPrefetchTask(task.id));
@@ -73,7 +80,11 @@ export function TaskContent({
       lastAutoLoadLengthRef.current = null;
       return;
     }
-    if (viewportHeight > 0 && contentHeight > 0 && contentHeight <= viewportHeight + 320) {
+    if (
+      viewportHeight > 0 &&
+      contentHeight > 0 &&
+      contentHeight <= viewportHeight + 320
+    ) {
       requestNextPastPage();
     }
   }, [contentHeight, hasMorePast, requestNextPastPage, viewportHeight]);
@@ -91,8 +102,10 @@ export function TaskContent({
       onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}
       onContentSizeChange={(_width, height) => setContentHeight(height)}
       onScroll={(event) => {
-        const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-        const remainingDistance = contentSize.height - layoutMeasurement.height - contentOffset.y;
+        const { contentOffset, contentSize, layoutMeasurement } =
+          event.nativeEvent;
+        const remainingDistance =
+          contentSize.height - layoutMeasurement.height - contentOffset.y;
         if (remainingDistance <= 320) requestNextPastPage();
       }}
       scrollEventThrottle={16}
@@ -107,7 +120,9 @@ export function TaskContent({
     >
       {header}
       {!hasAnyTasks ? (
-        initialLoading ? null : <TasksEmptyState />
+        initialLoading ? null : (
+          <TasksEmptyState />
+        )
       ) : (
         <>
           {dueSoonTasks.map((task) => (
@@ -125,17 +140,30 @@ export function TaskContent({
               key={task.id}
               task={task}
               variant={alwaysShowActiveTasks ? 'default' : 'future-muted'}
-              onCompletionIntent={alwaysShowActiveTasks ? onCompletionIntent : undefined}
-              onPostponeIntent={alwaysShowActiveTasks ? onPostponeIntent : undefined}
+              onCompletionIntent={
+                alwaysShowActiveTasks ? onCompletionIntent : undefined
+              }
+              onPostponeIntent={
+                alwaysShowActiveTasks ? onPostponeIntent : undefined
+              }
               onPrefetch={onPrefetchTask}
-              completionInProgress={alwaysShowActiveTasks && completionTaskIds.includes(task.id)}
+              completionInProgress={
+                alwaysShowActiveTasks && completionTaskIds.includes(task.id)
+              }
             />
           ))}
           {pastTasks.map((task) => (
-            <TaskRow key={task.id} task={task} onPrefetch={onPrefetchTask} />
+            <TaskRow
+              key={task.id}
+              task={task}
+              onPrefetch={onPrefetchTask}
+            />
           ))}
           {loadingMorePast ? (
-            <ActivityIndicator color={colors.textMuted} style={{ marginVertical: 12 }} />
+            <ActivityIndicator
+              color={colors.textMuted}
+              style={{ marginVertical: 12 }}
+            />
           ) : null}
         </>
       )}

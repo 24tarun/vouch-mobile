@@ -5,6 +5,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSharedValue, withTiming, runOnJS, Easing } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -35,6 +36,7 @@ import { AI_PROFILE_ID } from '@/lib/constants/ai-profile';
 import { syncLocalReminderNotificationsAsync } from '@/lib/notifications';
 import { TasksScreenCreatorOverlay } from '@/components/tasks/TasksScreenCreatorOverlay';
 import { TasksScreenPostponeOverlay } from '@/components/tasks/TasksScreenPostponeOverlay';
+import { getEffectiveTaskStatus } from '@/lib/tasks/task-effective-status';
 import { useTaskSortMode } from '@/lib/hooks/useTaskSortMode';
 import { TasksScreenConfettiOverlay } from '@/components/tasks/TasksScreenConfettiOverlay';
 import {
@@ -43,6 +45,7 @@ import {
 } from '@/lib/tasks/task-proof-action-queue';
 
 import { getFutureBoundaryMs } from '@/lib/utils/date-only';
+import { filterFutureTasks, readFutureTaskVisibility } from '@/lib/tasks/future-task-visibility';
 import { createTaskDetailPrefetcher } from '@/lib/tasks/task-detail-prefetch';
 import { isOptimisticTaskId } from '@/lib/tasks/task-id';
 import {
@@ -95,6 +98,8 @@ export default function TasksScreen() {
   const creatorAnchorRef = useRef<View | null>(null);
   const taskCreatorHandle = useTaskCreatorHandle();
 
+  const router = useRouter();
+  const routeParams = useLocalSearchParams<{ create?: string }>();
   const [sortMode] = useTaskSortMode();
   const {
     dueSoonTasks,
@@ -134,6 +139,12 @@ export default function TasksScreen() {
   const defaultRequiresProofForAllTasks = profile?.default_requires_proof_for_all_tasks ?? false;
   const autoSubmitAfterProofUpload = authProfile?.auto_submit_after_proof_upload ?? profile?.auto_submit_after_proof_upload ?? true;
   const alwaysShowActiveTasks = authProfile?.always_show_active_tasks ?? false;
+  const futureTaskShow = authProfile?.show_future_tasks;
+  const futureTaskHorizon = authProfile?.future_tasks_horizon_days;
+  const futureTaskVisibility = useMemo(
+    () => readFutureTaskVisibility({ show_future_tasks: futureTaskShow, future_tasks_horizon_days: futureTaskHorizon }),
+    [futureTaskShow, futureTaskHorizon],
+  );
 
   const isCreateOverlayOpen = overlayMode === 'create';
   const isOverlayOpen = overlayMode !== 'closed';
@@ -192,6 +203,13 @@ export default function TasksScreen() {
     openOverlay('create');
   }, [openOverlay]);
 
+  useFocusEffect(useCallback(() => {
+    if (routeParams.create === '1') {
+      openOverlay('create');
+      router.setParams({ create: undefined });
+    }
+  }, [routeParams.create, openOverlay, router]));
+
   useFocusEffect(
     useCallback(() => {
       refetchTasks();
@@ -217,8 +235,8 @@ export default function TasksScreen() {
       const deadlineMs = Date.parse(task.deadline);
       return !Number.isNaN(deadlineMs) && deadlineMs >= futureBoundaryMs;
     });
-    return [...optimisticFuture, ...futureTasks];
-  }, [futureTasks, optimisticTasks]);
+    return filterFutureTasks([...optimisticFuture, ...futureTasks], futureTaskVisibility);
+  }, [futureTasks, optimisticTasks, futureTaskVisibility]);
 
   useEffect(() => {
     if (optimisticTasks.length === 0) return;
@@ -354,6 +372,10 @@ export default function TasksScreen() {
   }, []);
 
   const handleCompletionIntent = useCallback((task: TaskRowData): TaskCompletionIntentResult => {
+    const cached = queryClient.getQueryData<TaskListsCache>(queryKeys.taskLists(user?.id, sortMode));
+    const latest = [...(cached?.dueSoonTasks ?? []), ...(cached?.futureTasks ?? []), ...(cached?.pastTasks ?? [])].find((candidate) => candidate.id === task.id) ?? task;
+    if (!['ACTIVE', 'POSTPONED'].includes(getEffectiveTaskStatus(latest) ?? '')) { refetchTasks(); return 'blocked'; }
+    task = latest;
     const decision = getTaskCompletionDecision(
       task,
       proofQueueSnapshot.pendingTaskIds.includes(task.id),
@@ -383,7 +405,7 @@ export default function TasksScreen() {
 
     void handleCompleteTask(task.id);
     return 'accepted';
-  }, [handleCompleteTask, proofQueueSnapshot.pendingTaskIds]);
+  }, [handleCompleteTask, proofQueueSnapshot.pendingTaskIds, queryClient, user?.id, sortMode, refetchTasks]);
 
   const handlePrefetchTask = useCallback((taskId: string) => {
     if (isOptimisticTaskId(taskId)) return;
@@ -391,6 +413,9 @@ export default function TasksScreen() {
   }, []);
 
   const handlePostponeIntent = useCallback((task: TaskRowData) => {
+    const cached = queryClient.getQueryData<TaskListsCache>(queryKeys.taskLists(user?.id, sortMode));
+    task = [...(cached?.dueSoonTasks ?? []), ...(cached?.futureTasks ?? []), ...(cached?.pastTasks ?? [])].find((candidate) => candidate.id === task.id) ?? task;
+    if (!['ACTIVE', 'POSTPONED'].includes(getEffectiveTaskStatus(task) ?? '')) { refetchTasks(); return; }
     const blockReason = getTaskPostponeBlockReason(task);
     if (blockReason === 'optimistic') {
       Alert.alert('Please wait', 'Task is still being created.');
@@ -401,7 +426,7 @@ export default function TasksScreen() {
       return;
     }
     setPostponeTargetTask(task);
-  }, []);
+  }, [queryClient, user?.id, sortMode, refetchTasks]);
 
   const addOptimisticTask = useCallback((task: TaskRowData) => {
     setOptimisticTasks((prev) => [task, ...prev]);
@@ -422,7 +447,7 @@ export default function TasksScreen() {
     ));
   }, []);
 
-  const taskListHeader = authProfile?.display_rp_bar_on_dashboard && reputationScore != null ? (
+  const reputationHeader = authProfile?.display_rp_bar_on_dashboard && reputationScore != null ? (
     <View style={styles.reputationBarWrap}>
       <ReputationBar data={reputationScore} />
     </View>
@@ -432,8 +457,7 @@ export default function TasksScreen() {
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
-    refetchTasks();
-    setRefreshing(false);
+    try { await refetchTasks(); } finally { setRefreshing(false); }
   }, [refetchTasks]);
 
   return (
@@ -441,6 +465,7 @@ export default function TasksScreen() {
       <ProofCaptureModal
         visible={proofTargetTask != null}
         deadlineAttestationTaskId={proofTargetTask?.id}
+        taskTitle={proofTargetTask?.title}
         onClose={() => setProofTargetTask(null)}
         onAssetPicked={async (asset) => {
           if (!proofTargetTask) return;
@@ -471,7 +496,7 @@ export default function TasksScreen() {
         updateOptimisticTaskId={updateOptimisticTaskId}
       />
       <TaskContent
-        header={taskListHeader}
+        header={reputationHeader}
         dueSoonTasks={mergedDueSoonTasks}
         futureTasks={mergedFutureTasks}
         pastTasks={pastTasks}
